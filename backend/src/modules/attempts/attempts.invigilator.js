@@ -69,7 +69,7 @@ async function terminateAttempt(attemptId, invigilatorId, reason = 'Invigilator 
     throw httpErr(`Cannot terminate attempt with status ${attempt.status}`, 409, 'INVALID_ATTEMPT_TRANSITION')
   }
 
-  const graded = await attemptsSql.submitAndGradeAttempt(attemptId, { targetStatus: 'TERMINATED' })
+  const graded = await attemptsSql.submitAndGradeAttempt(attemptId)
   try {
     socketEmitter.emitToAttempt(attemptId, 'attempt:terminated', { reason, by: invigilatorId, attemptId })
     socketEmitter.emitToInvigilators(attempt.examId, 'student:terminated', { attemptId, studentId: attempt.studentId, by: invigilatorId })
