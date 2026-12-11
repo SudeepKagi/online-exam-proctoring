@@ -3,6 +3,7 @@ const examsController = require('./exams.controller')
 const { authenticateToken, requireRole } = require('../auth/auth.routes')
 
 const examsOpsController = require('./exams.ops.controller')
+const { aiLimiter } = require('../../middleware/security')
 
 const router = express.Router()
 
@@ -23,10 +24,11 @@ router.get('/exams', authenticateToken, (req, res, next) => {
 
 // 5-Step Exam Wizard Endpoints — MUST be before /:id to avoid shadowing
 router.get('/ai/preflight', authenticateToken, requireRole('FACULTY', 'ADMIN'), examsOpsController.checkAiPreflight)
-router.post('/ai/regenerate-question', authenticateToken, requireRole('FACULTY', 'ADMIN'), examsOpsController.regenerateQuestion)
-router.post('/generate-from-pdf', authenticateToken, requireRole('FACULTY', 'ADMIN'), examsController.uploadQuestionsMiddleware, examsOpsController.generateFromPdf)
+router.post('/ai/regenerate-question', authenticateToken, requireRole('FACULTY', 'ADMIN'), aiLimiter, examsOpsController.regenerateQuestion)
+router.post('/ai/generate-batch', authenticateToken, requireRole('FACULTY', 'ADMIN'), aiLimiter, examsOpsController.generateBatch)
+router.post('/generate-from-pdf', authenticateToken, requireRole('FACULTY', 'ADMIN'), aiLimiter, examsController.uploadQuestionsMiddleware, examsOpsController.generateFromPdf)
 router.post('/ai/estimate-capacity', authenticateToken, requireRole('FACULTY', 'ADMIN'), examsOpsController.estimateAiCapacity)
-router.post('/ai-jobs/start', authenticateToken, requireRole('FACULTY', 'ADMIN'), examsController.uploadQuestionsMiddleware, examsOpsController.startAiJob)
+router.post('/ai-jobs/start', authenticateToken, requireRole('FACULTY', 'ADMIN'), aiLimiter, examsController.uploadQuestionsMiddleware, examsOpsController.startAiJob)
 router.get('/ai-jobs/:jobId', authenticateToken, requireRole('FACULTY', 'ADMIN'), examsOpsController.getAiJob)
 router.post('/ai-jobs/:jobId/cancel', authenticateToken, requireRole('FACULTY', 'ADMIN'), examsOpsController.cancelAiJob)
 router.post('/ai-jobs/:jobId/retry', authenticateToken, requireRole('FACULTY', 'ADMIN'), examsOpsController.retryAiJob)
@@ -46,7 +48,7 @@ router.delete('/:id', authenticateToken, requireRole('FACULTY', 'ADMIN'), examsC
 router.post('/:id/publish', authenticateToken, requireRole('FACULTY', 'ADMIN'), examsController.publishExam)
 
 // AI Question Generator
-router.post('/:id/generate-questions', authenticateToken, requireRole('FACULTY', 'ADMIN'), examsOpsController.generateQuestions)
+router.post('/:id/generate-questions', authenticateToken, requireRole('FACULTY', 'ADMIN'), aiLimiter, examsOpsController.generateQuestions)
 
 // Question Management
 router.post('/:id/questions', authenticateToken, requireRole('FACULTY', 'ADMIN'), examsController.addQuestion)

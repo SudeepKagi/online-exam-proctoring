@@ -83,8 +83,8 @@ export default function ExamQuestionsTab({ examId, questions, isReadOnly = false
             </Button>
             <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
               <DialogTrigger asChild>
-                <Button variant="primary" size="sm">
-                  <PlusCircle className="w-3.5 h-3.5" /> + Add MCQ
+                <Button variant="secondary" size="sm">
+                  <PlusCircle className="w-3.5 h-3.5" /> Add MCQ
                 </Button>
               </DialogTrigger>
               <DialogContent className="max-w-md font-sans">
@@ -125,7 +125,7 @@ export default function ExamQuestionsTab({ examId, questions, isReadOnly = false
       <Card className="border-0 bg-white shadow-[0_1px_3px_rgba(40,37,59,0.04)] rounded-[16px]">
         <CardContent className="p-4 space-y-3">
           {questions.length === 0 ? (
-            <div className="text-center py-10 text-xs text-[#70707d] font-[360]">No questions added yet. Use "✨ AI Generate Questions" or "+ Add MCQ" to populate this exam.</div>
+            <div className="text-center py-10 text-xs text-[#70707d] font-[360]">No questions added yet. Use "AI Generate Questions" or "Add MCQ" to populate this exam.</div>
           ) : (
             questions.map((q, idx) => (
               <div key={q.id || idx} className="p-3 border-0 rounded-[12px] bg-[#fbfbff] shadow-xs flex items-start justify-between">

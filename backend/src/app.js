@@ -136,8 +136,8 @@ app.use((req, res) => {
 })
 app.use(errorHandler)
 
-server.requestTimeout = 15000
-server.headersTimeout = 65000
+server.requestTimeout = 90000
+server.headersTimeout = 95000
 server.keepAliveTimeout = 65000
 
 setupGracefulShutdown({
