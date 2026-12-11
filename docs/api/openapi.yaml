@@ -7,12 +7,20 @@ info:
     Compare-and-Set (CAS) revision locking, and transactional outbox evaluation.
   version: 1.0.0
 servers:
+  - url: https://proctornet.duckdns.org/api/v1
+    description: Live Production Server (EC2 + Caddy)
   - url: http://localhost:5000/api/v1
-    description: Local Development / Test Cluster
-  - url: https://exam.university.edu/api/v1
-    description: Production Single-Host / ALB Cluster
+    description: Local Development / Test Server
 
 paths:
+  /auth/session:
+    get:
+      summary: Non-throwing Session Hydration Check
+      description: Returns authenticated boolean and user profile if JWT cookie/bearer is valid, or null user with 200 OK when signed out.
+      responses:
+        '200':
+          description: Session state resolved cleanly without triggering 401 console errors.
+
   /auth/login:
     post:
       summary: Candidate, Faculty, or Admin Authentication
@@ -62,7 +70,70 @@ paths:
         '401':
           description: Invalid email or password.
 
-  /exams/{examId}/attempt:
+  /exams/{examId}/generate-questions:
+    post:
+      summary: Synthesize MCQs via AI (Topic-Only or Document-Grounded)
+      description: Validates topic, difficulty, language, and count (1-50), supports Idempotency-Key and request abort, deduplicates against existing exam questions, and enforces 4-option strict MCQ schemas with up to 2 repair retries.
+      parameters:
+        - name: examId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [topic]
+              properties:
+                topic:
+                  type: string
+                  minLength: 2
+                  maxLength: 200
+                syllabusText:
+                  type: string
+                  maxLength: 50000
+                difficulty:
+                  type: string
+                  enum: [EASY, MEDIUM, HARD, MIXED]
+                count:
+                  type: integer
+                  minimum: 1
+                  maximum: 50
+                language:
+                  type: string
+      responses:
+        '200':
+          description: Generated 4-option MCQs with mode (`topic-only` or `document-grounded`) and partial-success metadata.
+        '400':
+          description: Zod validation error (`VALIDATION_ERROR`).
+        '422':
+          description: No valid unique questions survived verification (`AI_NO_VALID_QUESTIONS`).
+        '429':
+          description: User or upstream AI rate limit exceeded (`AI_RATE_LIMITED`).
+        '504':
+          description: Provider request timed out (`AI_TIMEOUT`).
+
+  /exams/ai/generate-batch:
+    post:
+      summary: Generate AI MCQ batch for unsaved 5-Step Exam Wizard drafts
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Generated MCQ batch.
+
+  /attempts/exams/{examId}/start:
     post:
       summary: Start or Resume Exam Attempt (Start Spike Fast Path)
       description: >
@@ -191,6 +262,53 @@ paths:
                     type: integer
         '409':
           description: Stale revision conflict. Returns server's current revision.
+
+  /attempts/{attemptId}/submit:
+    post:
+      summary: Idempotent Final Submission (Strict Result-Release Lock)
+      description: >
+        Atomically claims IN_PROGRESS attempt, computes score server-side, and returns confirmation +
+        resultsReleaseAt (`exam.endTime`). Strips numeric scores and answers from student responses before window closes.
+      parameters:
+        - name: attemptId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Submitted successfully; returns `resultsReleaseAt` and `resultsReleased` without leaking score while locked.
+        '409':
+          description: Attempt suspended or terminated (`ATTEMPT_SUSPENDED` / `ATTEMPT_TERMINATED`).
+
+  /attempts/{attemptId}/results:
+    get:
+      summary: Fetch Attempt Results (Enforces Window-Close Lock for Students)
+      description: >
+        Returns `423 RESULTS_LOCKED` with `{ releaseAt, serverTime }` and `Cache-Control: no-store` for students
+        before `exam.endTime`. Automatically unlocks `200 OK` with score and breakdown once `serverTime >= exam.endTime`.
+      parameters:
+        - name: attemptId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Unlocked score, percentage, pass status, and question-by-question review.
+        '423':
+          description: Results locked until `exam.endTime` (`{ code: RESULTS_LOCKED, releaseAt, serverTime }`).
 
   /attempts/{attemptId}/submission:
     post:
