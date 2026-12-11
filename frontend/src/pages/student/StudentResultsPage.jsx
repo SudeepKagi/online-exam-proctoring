@@ -107,7 +107,14 @@ export default function StudentResultsPage() {
     const info = lockedData || data
     const releaseAtIso = info.releaseAt || info.exam?.endTime
     const formattedRelease = releaseAtIso
-      ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZoneName: 'short' }).format(new Date(releaseAtIso))
+      ? new Intl.DateTimeFormat(undefined, {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        timeZoneName: 'short'
+      }).format(new Date(releaseAtIso))
       : null
     const fmtSec = (sec) => {
       if (sec === null || sec === undefined) return ''

@@ -19,7 +19,7 @@ async function canAccessExamAsStaff(examId, user) {
     if (!userId) return false
     const assignment = await prisma.examAssignment.findFirst({
       where: { examId, userId },
-      select: { id: true }
+      select: { examId: true }
     })
     return Boolean(assignment)
   }
@@ -32,7 +32,7 @@ async function canAccessExamAsStaff(examId, user) {
     if (owned) return true
     const assignment = await prisma.examAssignment.findFirst({
       where: { examId, userId },
-      select: { id: true }
+      select: { examId: true }
     })
     return Boolean(assignment)
   }

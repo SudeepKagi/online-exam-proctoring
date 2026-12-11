@@ -80,16 +80,15 @@ stateDiagram-v2
 ### Attempt Status State Machine
 ```mermaid
 stateDiagram-v2
-  [*] --> IN_PROGRESS : "startAttempt (expiresAt = Min(now+dur, endTime))"
+  [*] --> NOT_STARTED
+  NOT_STARTED --> IN_PROGRESS : "startAttempt (expiresAt = Min(now+dur, endTime))"
   IN_PROGRESS --> SUSPENDED : "Invigilator suspends"
   SUSPENDED --> IN_PROGRESS : "Invigilator resumes"
-  IN_PROGRESS --> SUBMITTED : "Atomic conditional update (student submit)"
+  IN_PROGRESS --> SUBMITTED : "Atomic conditional update (student submit / invigilator terminate)"
   IN_PROGRESS --> TIMED_OUT : "10s expiry worker / lazy fetch expiry / submit after deadline"
-  IN_PROGRESS --> TERMINATED : "Invigilator terminates"
-  SUSPENDED --> TERMINATED : "Invigilator terminates"
+  SUSPENDED --> SUBMITTED : "Invigilator terminates"
   SUBMITTED --> [*]
   TIMED_OUT --> [*]
-  TERMINATED --> [*]
 ```
 
 ---

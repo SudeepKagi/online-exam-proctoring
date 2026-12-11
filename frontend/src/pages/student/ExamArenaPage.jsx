@@ -350,7 +350,14 @@ export default function ExamArenaPage() {
     const isSeb = Boolean(exam?.proctoringConfig?.sebRequired && (sebStatus?.verified || (typeof window !== 'undefined' && window.navigator?.userAgent?.includes('SEB'))))
     const releaseAtIso = releaseInfo.releaseAt || exam?.endTime
     const formattedReleaseAt = releaseAtIso
-      ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZoneName: 'short' }).format(new Date(releaseAtIso))
+      ? new Intl.DateTimeFormat(undefined, {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        timeZoneName: 'short'
+      }).format(new Date(releaseAtIso))
       : null
     const formatReleaseCountdown = (sec) => {
       if (sec === null || sec === undefined) return ''
@@ -371,8 +378,8 @@ export default function ExamArenaPage() {
           <h2 className="text-xl font-[480] text-[#28253b]">Examination Submitted</h2>
           <p className="text-xs text-[#554e7b] font-[360] leading-relaxed">
             {formattedReleaseAt
-              ? `Submitted successfully. Results will be available after ${formattedReleaseAt}.`
-              : 'Submitted successfully. Results will be available after the examination window ends.'}
+              ? `Submitted successfully. Your responses have been successfully recorded and results will be available after ${formattedReleaseAt}.`
+              : 'Submitted successfully. Your responses have been successfully recorded and results will be available after the examination window ends.'}
           </p>
 
           {!releaseInfo.resultsReleased && releaseCountdownSec !== null && releaseCountdownSec > 0 && (

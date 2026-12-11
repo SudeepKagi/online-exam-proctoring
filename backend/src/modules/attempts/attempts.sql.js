@@ -14,7 +14,22 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 async function findAttemptById(id) {
   if (!id || !UUID_REGEX.test(id)) return null
   return prisma.examAttempt.findUnique({
-    where: { id }
+    where: { id },
+    include: {
+      exam: {
+        select: {
+          id: true,
+          title: true,
+          courseCode: true,
+          startTime: true,
+          endTime: true,
+          durationMinutes: true,
+          status: true,
+          proctoringConfig: true,
+          createdById: true
+        }
+      }
+    }
   })
 }
 

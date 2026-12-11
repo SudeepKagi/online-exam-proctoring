@@ -135,10 +135,11 @@ class AttemptService {
       attempt = await attemptsSql.findAttemptById(attemptId)
     }
 
-    const releaseState = computeResultReleaseState(attempt.exam, role, serverNow)
+    const examForRelease = attempt.exam || (attempt.examId ? await examsSql.findExamById(attempt.examId) : null)
+    const releaseState = computeResultReleaseState(examForRelease, role, serverNow)
     const isStudent = normalizeRole(role) === ROLES.STUDENT
     const safeAttempt = isStudent ? sanitizeAttemptForStudent(attempt, releaseState.resultsReleased) : attempt
-    if (safeAttempt && safeAttempt.exam && isStudent) {
+    if (safeAttempt && isStudent) {
       safeAttempt.resultsReleaseAt = releaseState.releaseAt
       safeAttempt.resultsReleased = releaseState.resultsReleased
       safeAttempt.serverTime = releaseState.serverTime
@@ -227,7 +228,8 @@ class AttemptService {
     }
 
     if (attempt.status === 'SUBMITTED' || attempt.status === 'TIMED_OUT') {
-      const releaseState = computeResultReleaseState(attempt.exam, ROLES.STUDENT, new Date())
+      const examForRelease = attempt.exam || (attempt.examId ? await examsSql.findExamById(attempt.examId) : null)
+      const releaseState = computeResultReleaseState(examForRelease, ROLES.STUDENT, new Date())
       return {
         attempt: sanitizeAttemptForStudent(attempt, releaseState.resultsReleased),
         alreadySubmitted: true,
@@ -272,7 +274,8 @@ class AttemptService {
       })
     } catch (_) {}
 
-    const releaseState = computeResultReleaseState(attempt.exam, ROLES.STUDENT, serverNow)
+    const examForRelease = attempt.exam || (attempt.examId ? await examsSql.findExamById(attempt.examId) : null)
+    const releaseState = computeResultReleaseState(examForRelease, ROLES.STUDENT, serverNow)
     return {
       attempt: sanitizeAttemptForStudent(gradedAttempt, releaseState.resultsReleased),
       alreadySubmitted: false,
