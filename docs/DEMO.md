@@ -9,8 +9,10 @@
    node scripts/ops/smoke-live.js
    ```
 2. Reset/refresh the idempotent 10-minute demo exam window on the EC2 server via AWS SSM (never touches existing production exams or user accounts):
-   ```bash
-   node scripts/ops/dispatch-ssm.js --cmd "cd /opt/proctornet/current && DEMO_PASSWORD=\"<DEMO_PASSWORD>\" DEMO_WINDOW_MINUTES=10 node --env-file=/opt/proctornet/shared/.env scripts/ops/seed-demo.js"
+   ```powershell
+   aws ssm send-command --region ap-south-1 --instance-ids i-0d242d962823f0a89 `
+     --document-name "AWS-RunShellScript" `
+     --parameters '{\"commands\":[\"cd /opt/proctornet/current && DEMO_PASSWORD=\\\"<DEMO_PASSWORD>\\\" DEMO_WINDOW_MINUTES=10 node --env-file=/opt/proctornet/shared/.env scripts/ops/seed-demo.js\"]}'
    ```
 3. Confirm Chrome camera/microphone permissions work cleanly (`https://proctornet.duckdns.org/student/dashboard` -> `Check your computer`).
 

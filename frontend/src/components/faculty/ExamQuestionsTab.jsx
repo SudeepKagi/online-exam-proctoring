@@ -59,6 +59,7 @@ export default function ExamQuestionsTab({ examId, questions, isReadOnly = false
     if (isReadOnly) return
     try {
       await api.delete(`/exams/${examId}/questions/${qId}`)
+      onNotify?.('Question deleted.', 'success')
       onRefresh()
     } catch (err) {
       onNotify(errorMessage(err, 'Delete failed'), 'error')
@@ -141,7 +142,12 @@ export default function ExamQuestionsTab({ examId, questions, isReadOnly = false
                   </div>
                 </div>
                 {!isReadOnly && (
-                  <Button variant="destructive" size="icon-xs" onClick={() => handleDeleteQuestion(q.id)}>
+                  <Button
+                    variant="destructive"
+                    size="icon-xs"
+                    aria-label={`Delete question ${idx + 1}`}
+                    onClick={() => handleDeleteQuestion(q.id)}
+                  >
                     <Trash2 className="w-4 h-4" />
                   </Button>
                 )}

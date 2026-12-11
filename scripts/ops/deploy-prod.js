@@ -330,7 +330,8 @@ echo "======================================================================"
   // --------------------------------------------------------------------------
   console.log('\n[Step 5/5] Appending Deployment Audit Log...')
   const durationSec = Math.round((Date.now() - startTime) / 1000)
-  const deployLogFile = path.resolve(repoRoot, 'docs/ops/DEPLOY_LOG.md')
+  const deployLogFile = path.resolve(repoRoot, 'docs/internal/ops/DEPLOY_LOG.md')
+  fs.mkdirSync(path.dirname(deployLogFile), { recursive: true })
   const timestamp = new Date().toISOString()
   const logEntry = `\n### [${timestamp}] Production Deploy: \`release-${headSha}\`\n- **Target Server**: \`${instanceId}\` (proctornet.duckdns.org)\n- **Git SHA**: \`${headSha}\`\n- **Release Tarball**: \`s3://${s3Bucket}/releases/${tarFile}\`\n- **Duration**: ${durationSec} seconds\n- **Status**: SUCCESS\n- **Automated Rollback Safeguard**: Active\n- **Smoke Check**: 8/8 Passed Cleanly\n`
   fs.appendFileSync(deployLogFile, logEntry, 'utf8')

@@ -3,9 +3,21 @@
 async function parseQuestionsExcel(buffer) {
   const ExcelJS = require('exceljs')
   const workbook = new ExcelJS.Workbook()
-  await workbook.xlsx.load(buffer)
+  try {
+    await workbook.xlsx.load(buffer)
+  } catch (_) {
+    const err = new Error('Invalid or corrupted Excel (.xlsx) workbook. Please upload a valid .xlsx file.')
+    err.status = 400
+    err.code = 'INVALID_EXCEL_FILE'
+    throw err
+  }
   const worksheet = workbook.worksheets[0]
-  if (!worksheet) throw new Error('No sheet found in questions workbook')
+  if (!worksheet) {
+    const err = new Error('No worksheet found in uploaded Excel file.')
+    err.status = 400
+    err.code = 'INVALID_EXCEL_FILE'
+    throw err
+  }
   const questions = []
   let headerMap = {}
   worksheet.eachRow((row, rowNumber) => {

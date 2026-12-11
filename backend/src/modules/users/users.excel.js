@@ -2,9 +2,21 @@ const ExcelJS = require('exceljs')
 
 async function parseExcelBuffer(buffer) {
   const workbook = new ExcelJS.Workbook()
-  await workbook.xlsx.load(buffer)
+  try {
+    await workbook.xlsx.load(buffer)
+  } catch (_) {
+    const err = new Error('Invalid or corrupted Excel (.xlsx) workbook. Please upload a valid .xlsx file.')
+    err.status = 400
+    err.code = 'INVALID_EXCEL_FILE'
+    throw err
+  }
   const worksheet = workbook.worksheets[0]
-  if (!worksheet) throw new Error('Excel workbook contains no sheets')
+  if (!worksheet) {
+    const err = new Error('Excel workbook contains no sheets')
+    err.status = 400
+    err.code = 'INVALID_EXCEL_FILE'
+    throw err
+  }
 
   const rows = []
   let headerMap = {}

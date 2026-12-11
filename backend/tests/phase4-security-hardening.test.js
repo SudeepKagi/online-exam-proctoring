@@ -11,6 +11,10 @@ const { canAccessExamAsStaff, assertStaffExamAccess } = require('../src/shared/e
 const { handleStaffJoin } = require('../src/infra/websocket/staffHandlers')
 const { csvCell } = require('../src/shared/csv')
 const examsController = require('../src/modules/exams/exams.controller')
+const mediaController = require('../src/modules/media/media.controller')
+const { parseQuestionsExcel } = require('../src/modules/exams/exams.excel')
+const { parseExcelBuffer } = require('../src/modules/users/users.excel')
+const usersRoutes = require('../src/modules/users/users.routes')
 const { prisma } = require('../src/infra/postgres/client')
 
 describe('Phase 4 Edge Cases & Security Hardening Suite', () => {
@@ -88,5 +92,74 @@ describe('Phase 4 Edge Cases & Security Hardening Suite', () => {
     assert.equal(csvCell('+1+1'), `"'+1+1"`)
     assert.equal(csvCell('@SUM(1,1)'), `"'@SUM(1,1)"`)
     assert.equal(csvCell('Alice "A" Smith'), '"Alice ""A"" Smith"')
+  })
+
+  it('4. Invalid or non-xlsx Excel buffers return clean 400 INVALID_EXCEL_FILE instead of 500', async () => {
+    const corruptBuffer = Buffer.from('plain text not an excel archive', 'utf8')
+    await assert.rejects(
+      () => parseQuestionsExcel(corruptBuffer),
+      (err) => err.status === 400 && err.code === 'INVALID_EXCEL_FILE'
+    )
+    await assert.rejects(
+      () => parseExcelBuffer(corruptBuffer),
+      (err) => err.status === 400 && err.code === 'INVALID_EXCEL_FILE'
+    )
+  })
+
+  it('5. Users admin routes enforce requireRole(ADMIN) and media endpoints block cross-user IDOR', async () => {
+    const adminDashLayer = usersRoutes.stack.find((l) => l.route?.path === '/admin/dashboard')
+    assert.ok(adminDashLayer, 'Expected /admin/dashboard route')
+    assert.ok(adminDashLayer.route.stack.length >= 3, 'Expected authenticateToken + requireRole(ADMIN) middleware on /admin/dashboard')
+
+    const adminStudentsLayer = usersRoutes.stack.find((l) => l.route?.path === '/admin/students' && l.route.methods.get)
+    assert.ok(adminStudentsLayer.route.stack.length >= 3, 'Expected requireRole(ADMIN) on /admin/students')
+
+    overrideProp(prisma, 'examAttempt', {
+      findUnique: async () => ({
+        id: 'att-stu-1',
+        studentId: 'stu-1',
+        examId: 'ex-1',
+        faceVerified: false,
+        faceStatus: 'NOT_VERIFIED',
+        invigilatorApproved: false
+      }),
+      findFirst: async () => null
+    })
+
+    let statusCode = 200
+    let body = null
+    const resMock = {
+      status(c) { statusCode = c; return this },
+      json(d) { body = d; return this },
+      setHeader() {}
+    }
+
+    await mediaController.getAttemptIdentityStatus(
+      { params: { attemptId: 'att-stu-1' }, user: { id: 'stu-2', role: 'STUDENT' } },
+      resMock,
+      () => {}
+    )
+    assert.equal(statusCode, 403)
+    assert.equal(body.code, 'FORBIDDEN')
+
+    statusCode = 200
+    body = null
+    await mediaController.getAttemptIdentityStatus(
+      { params: { attemptId: 'att-stu-1' }, user: { id: 'stu-1', role: 'STUDENT' } },
+      resMock,
+      () => {}
+    )
+    assert.equal(statusCode, 200)
+    assert.equal(body.decision, 'PENDING')
+    assert.equal(body.verified, false)
+
+    statusCode = 200
+    body = null
+    await mediaController.serveUserPhoto(
+      { params: { userId: 'stu-1', type: 'face' }, user: { id: 'stu-2', role: 'STUDENT' } },
+      resMock,
+      () => {}
+    )
+    assert.equal(statusCode, 403)
   })
 })

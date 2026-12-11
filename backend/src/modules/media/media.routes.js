@@ -14,13 +14,11 @@ router.post('/verify-face', authenticateToken, mediaController.verifyFace)
 router.post('/media/verify-face', authenticateToken, mediaController.verifyFace)
 router.post('/attempts/:attemptId/verify-identity', authenticateToken, mediaController.verifyFace)
 
-router.get('/attempts/:attemptId/identity-status', authenticateToken, (req, res) => {
-  return res.status(200).json({ decision: 'PASS', verified: true })
-})
+router.get('/attempts/:attemptId/identity-status', authenticateToken, mediaController.getAttemptIdentityStatus)
 
 // Signed URL viewing
 router.get('/view', authenticateToken, mediaController.getReadUrl)
-router.get('/photo/:userId/:type', mediaController.serveUserPhoto)
+router.get('/photo/:userId/:type', authenticateToken, mediaController.serveUserPhoto)
 
 // Local Dev Upload Intake
 router.put('/upload-mock', mediaController.localUploadHandler)
