@@ -93,8 +93,9 @@ try {
   fs.writeFileSync(logFile, fullLog, 'utf8');
   console.log(`[SSM Dispatch] Output saved to: ${path.relative(repoRoot, logFile)}`);
 
-  // Log to docs/ops/DEPLOY_LOG.md
-  const deployLogPath = path.resolve(repoRoot, 'docs/ops/DEPLOY_LOG.md');
+  // Log to docs/internal/ops/DEPLOY_LOG.md
+  const deployLogPath = path.resolve(repoRoot, 'docs/internal/ops/DEPLOY_LOG.md');
+  fs.mkdirSync(path.dirname(deployLogPath), { recursive: true });
   const timestamp = new Date().toISOString();
   const logEntry = `\n### [${timestamp}] Command on ${instanceId}\n- **Script**: \`${path.relative(repoRoot, resolvedScript)}\`\n- **Command ID**: \`${commandId}\`\n- **Status**: \`${status}\` (Exit Code: ${invocation?.ResponseCode})\n- **Log File**: \`logs-deploy/${path.basename(logFile)}\`\n`;
   fs.appendFileSync(deployLogPath, logEntry, 'utf8');
