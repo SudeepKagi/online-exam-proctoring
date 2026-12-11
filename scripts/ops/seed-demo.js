@@ -11,9 +11,22 @@
  *   DEMO_PASSWORD="<chosen-demo-password>" node --env-file=/opt/proctornet/shared/.env scripts/ops/seed-demo.js
  */
 
-const bcrypt = require('bcryptjs')
+const fs = require('fs')
 const path = require('path')
-const { PrismaClient } = require(path.resolve(__dirname, '../../node_modules/@prisma/client'))
+
+function resolvePkg(pkg) {
+  const candidates = [
+    path.resolve(__dirname, '../../node_modules', pkg),
+    path.resolve(__dirname, '../../backend/node_modules', pkg)
+  ]
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return require(p)
+  }
+  return require(pkg)
+}
+
+const bcrypt = resolvePkg('bcryptjs')
+const { PrismaClient } = resolvePkg('@prisma/client')
 
 const prisma = new PrismaClient()
 
@@ -72,9 +85,7 @@ async function main() {
         role: u.role,
         institutionId: u.institutionId,
         passwordHash,
-        status: 'APPROVED',
-        mustChangePassword: false,
-        profileComplete: true,
+        status: 'ACTIVE',
         profileMetadata: u.profileMetadata
       },
       create: {
@@ -83,9 +94,7 @@ async function main() {
         role: u.role,
         institutionId: u.institutionId,
         passwordHash,
-        status: 'APPROVED',
-        mustChangePassword: false,
-        profileComplete: true,
+        status: 'ACTIVE',
         profileMetadata: u.profileMetadata
       }
     })
@@ -118,7 +127,6 @@ async function main() {
     data: {
       title: LIVE_QUIZ_TITLE,
       courseCode: 'DEMO101',
-      description: 'Live presentation verification quiz demonstrating Result-Release Lock and live proctoring.',
       createdById: userMap.FACULTY.id,
       startTime: liveStart,
       endTime: liveEnd,
@@ -183,7 +191,6 @@ async function main() {
     data: {
       title: AI_SANDBOX_TITLE,
       courseCode: 'DEMO102',
-      description: 'Draft workspace for live AI question generation and authoring walkthrough.',
       createdById: userMap.FACULTY.id,
       startTime: draftStart,
       endTime: draftEnd,

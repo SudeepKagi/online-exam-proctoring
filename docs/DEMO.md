@@ -68,9 +68,10 @@
 
 ### Emergency Redeploy Previous Release via SSM
 ```bash
-node scripts/ops/deploy-prod.js --ref last-known-good-pre-demo
+git checkout last-known-good-pre-demo
+node scripts/ops/deploy-prod.js --force
 ```
-Or directly on EC2 via SSM:
+Or check live service health directly via SSM:
 ```bash
-node scripts/ops/dispatch-ssm.js --cmd "sudo systemctl restart proctornet caddy && curl -sSf http://127.0.0.1:9100/readyz"
+node scripts/ops/smoke-prod.js
 ```
