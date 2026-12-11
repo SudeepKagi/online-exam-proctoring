@@ -1,4 +1,6 @@
 const { examService, toExamDto } = require('./exams.service')
+const { assertStaffExamAccess } = require('../../shared/examAccess')
+const { csvCell } = require('../../shared/csv')
 
 async function createExam(req, res, next) {
   try {
@@ -110,17 +112,23 @@ async function getStudentExams(req, res, next) {
       return matchesDept && matchesSem
     })
 
+    const serverNow = new Date()
     const formatted = filtered.map(e => {
       const att = attemptMap.get(e.id)
+      const releaseAt = e.endTime ? new Date(e.endTime).toISOString() : null
+      const resultsReleased = e.endTime ? serverNow >= new Date(e.endTime) : false
       return toExamDto({
         ...e,
         attemptId: att?.id || null,
         attemptStatus: att?.status || null,
-        score: att?.score ?? null
+        resultsReleaseAt: releaseAt,
+        resultsReleased,
+        score: resultsReleased ? (att?.score ?? null) : null
       }, req.user)
     })
 
-    return res.status(200).json({ status: 'success', exams: formatted })
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private')
+    return res.status(200).json({ status: 'success', exams: formatted, serverTime: serverNow.toISOString() })
   } catch (err) {
     next(err)
   }
@@ -164,6 +172,7 @@ async function uploadQuestionsExcel(req, res, next) {
 
 async function getExamAttempts(req, res, next) {
   try {
+    await assertStaffExamAccess(req.params.id, req.user)
     const { prisma } = require('../../infra/postgres/client')
     const attempts = await prisma.examAttempt.findMany({
       where: { examId: req.params.id },
@@ -194,6 +203,7 @@ async function getExamAttempts(req, res, next) {
 
 async function exportResultsCsv(req, res, next) {
   try {
+    await assertStaffExamAccess(req.params.id, req.user)
     const { prisma } = require('../../infra/postgres/client')
     const attempts = await prisma.examAttempt.findMany({
       where: { examId: req.params.id },
@@ -204,8 +214,19 @@ async function exportResultsCsv(req, res, next) {
     })
     const rows = ['Student Name,Email,USN,Status,Score,Violations,Review Status,Flagged,Submitted At']
     for (const a of attempts) {
-      rows.push(`"${a.student?.fullName || ''}","${a.student?.email || ''}","${a.student?.institutionId || ''}","${a.status}","${a.score ?? ''}","${a.violationCount || 0}","${a.reviewStatus || 'PENDING'}","${a.isFlagged ? 'Yes' : 'No'}","${a.submittedAt ? a.submittedAt.toISOString() : ''}"`)
+      rows.push([
+        csvCell(a.student?.fullName || ''),
+        csvCell(a.student?.email || ''),
+        csvCell(a.student?.institutionId || ''),
+        csvCell(a.status),
+        csvCell(a.score ?? ''),
+        csvCell(a.violationCount || 0),
+        csvCell(a.reviewStatus || 'PENDING'),
+        csvCell(a.isFlagged ? 'Yes' : 'No'),
+        csvCell(a.submittedAt ? a.submittedAt.toISOString() : '')
+      ].join(','))
     }
+    res.setHeader('Cache-Control', 'no-store')
     res.setHeader('Content-Type', 'text/csv')
     res.setHeader('Content-Disposition', `attachment; filename="results-${req.params.id}.csv"`)
     return res.status(200).send(rows.join('\n'))

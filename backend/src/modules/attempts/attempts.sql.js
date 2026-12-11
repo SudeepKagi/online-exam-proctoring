@@ -14,7 +14,22 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 async function findAttemptById(id) {
   if (!id || !UUID_REGEX.test(id)) return null
   return prisma.examAttempt.findUnique({
-    where: { id }
+    where: { id },
+    include: {
+      exam: {
+        select: {
+          id: true,
+          title: true,
+          courseCode: true,
+          startTime: true,
+          endTime: true,
+          durationMinutes: true,
+          status: true,
+          proctoringConfig: true,
+          createdById: true
+        }
+      }
+    }
   })
 }
 
@@ -108,7 +123,7 @@ async function getAttemptAnswers(attemptId) {
   })
 }
 
-async function submitAndGradeAttempt(attemptId) {
+async function submitAndGradeAttempt(attemptId, { targetStatus = 'SUBMITTED', submittedAt = new Date() } = {}) {
   const attempt = await prisma.examAttempt.findUnique({
     where: { id: attemptId },
     include: {
@@ -175,8 +190,8 @@ async function submitAndGradeAttempt(attemptId) {
   return prisma.examAttempt.update({
     where: { id: attemptId },
     data: {
-      status: 'SUBMITTED',
-      submittedAt: new Date(),
+      status: targetStatus,
+      submittedAt,
       score: totalScore
     }
   })

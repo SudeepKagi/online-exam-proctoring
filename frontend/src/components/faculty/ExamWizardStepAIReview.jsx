@@ -23,7 +23,7 @@ import {
   Clock,
   Loader2
 } from 'lucide-react'
-import { api } from '@/lib/apiClient'
+import { api, errorMessage } from '@/lib/apiClient'
 
 export default function ExamWizardStepAIReview({
   questions = [],
@@ -37,6 +37,8 @@ export default function ExamWizardStepAIReview({
   const [shuffleOptions, setShuffleOptions] = useState(false)
   const [statusFilter, setStatusFilter] = useState('ALL')
   const [regeneratingIdx, setRegeneratingIdx] = useState(null)
+  const [addingMore, setAddingMore] = useState(false)
+  const [aiActionError, setAiActionError] = useState('')
   const [manualQ, setManualQ] = useState({
     questionText: '',
     options: ['', '', '', ''],
@@ -136,39 +138,40 @@ export default function ExamWizardStepAIReview({
 
   const handleRegenerateQuestion = async (qIdx) => {
     const current = questions[qIdx]
-    if (!current) return
+    if (!current || regeneratingIdx !== null) return
     setRegeneratingIdx(qIdx)
+    setAiActionError('')
     try {
-      const res = await api.post('/exams/ai/regenerate-question', {
-        excerpt: current.supportingExcerpt,
-        sourcePage: current.sourcePage || 1,
-        difficulty: current.difficulty || 'MEDIUM',
-        topic: current.topic || 'General',
-        optionsPerQuestion: (current.options || []).length || 4
-      })
-      if (res.data?.question) {
-        setQuestions(prev => {
-          const copy = [...prev]
-          copy[qIdx] = res.data.question
-          return copy
+      const excerpt = current.supportingExcerpt && current.supportingExcerpt.trim().length >= 15
+        ? current.supportingExcerpt
+        : ''
+      if (excerpt) {
+        const res = await api.post('/exams/ai/regenerate-question', {
+          excerpt,
+          sourcePage: current.sourcePage || 1,
+          difficulty: current.difficulty || 'MEDIUM',
+          topic: current.topic || 'General',
+          optionsPerQuestion: 4
         })
-      }
-    } catch (_) {
-      // Deterministically produce an alternative variant if backend call fails
-      setQuestions(prev => {
-        const copy = [...prev]
-        const curr = copy[qIdx]
-        const altOpts = [...curr.options].reverse()
-        copy[qIdx] = {
-          ...curr,
-          options: altOpts,
-          correctOptionIndex: (altOpts.length - 1) - curr.correctOptionIndex,
-          confidence: 0.95,
-          flags: [],
-          needsReview: false
+        if (res.data?.question) {
+          setQuestions(prev => prev.map((item, idx) => (idx === qIdx ? res.data.question : item)))
         }
-        return copy
-      })
+      } else {
+        const res = await api.post('/exams/ai/generate-batch', {
+          topic: current.topic || metadata?.subject || metadata?.title || 'Assessment',
+          difficulty: current.difficulty || 'MEDIUM',
+          count: 1,
+          existingQuestions: questions.map((item) => ({ questionText: item.questionText }))
+        })
+        const nextQ = res.data?.questions?.[0]
+        if (nextQ) {
+          setQuestions(prev => prev.map((item, idx) => (idx === qIdx ? nextQ : item)))
+        } else {
+          setAiActionError('Could not synthesize an alternative question. Please retry or edit manually.')
+        }
+      }
+    } catch (err) {
+      setAiActionError(errorMessage(err, 'Failed to regenerate question. Please retry.'))
     } finally {
       setRegeneratingIdx(null)
     }
@@ -185,31 +188,29 @@ export default function ExamWizardStepAIReview({
     )
   }
 
-  const handleAddMoreQuestions = (count = 5) => {
-    const baseTopic = Object.keys(topicCounts)[0] || 'General Computing'
-    const newItems = []
-    for (let i = 0; i < count; i++) {
-      const num = totalQuestions + i + 1
-      newItems.push({
-        questionText: `Synthesized follow-up analysis on ${baseTopic} (#${num})`,
-        options: [
-          `Primary deterministic mechanism for ${baseTopic}`,
-          `Secondary fallback state protocol`,
-          `Unconstrained external dependency`,
-          `Static monolithic override`
-        ],
-        correctOptionIndex: 0,
-        marks: 1,
-        negativeMarks: 0,
-        difficulty: 'MEDIUM',
-        confidence: 0.92,
+  const handleAddMoreQuestions = async (count = 5) => {
+    if (addingMore) return
+    const baseTopic = Object.keys(topicCounts)[0] || metadata?.subject || metadata?.title || 'General Computing'
+    setAddingMore(true)
+    setAiActionError('')
+    try {
+      const res = await api.post('/exams/ai/generate-batch', {
         topic: baseTopic,
-        supportingExcerpt: `Verified core characteristics of ${baseTopic}.`,
-        flags: [],
-        needsReview: false
+        difficulty: 'MEDIUM',
+        count,
+        existingQuestions: questions.map((item) => ({ questionText: item.questionText }))
       })
+      const incoming = Array.isArray(res.data?.questions) ? res.data.questions : []
+      if (incoming.length === 0) {
+        setAiActionError('No additional unique questions could be generated for this topic.')
+        return
+      }
+      setQuestions(prev => [...prev, ...incoming])
+    } catch (err) {
+      setAiActionError(errorMessage(err, 'Failed to generate additional questions. Please retry.'))
+    } finally {
+      setAddingMore(false)
     }
-    setQuestions(prev => [...prev, ...newItems])
   }
 
   const handleAddManualQuestion = (e) => {
@@ -240,6 +241,24 @@ export default function ExamWizardStepAIReview({
         <h3 className="text-base font-[480] text-[#28253b]">Questions & Marking Scheme</h3>
         <span className="text-xs text-[#554e7b] font-[420]">{totalQuestions} Items</span>
       </div>
+
+      {aiActionError && (
+        <div className="p-3 bg-[#edecfb] rounded-[12px] flex items-center justify-between gap-2 text-xs text-[#28253b] font-[420]">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-[#5266eb] shrink-0" />
+            <span>{aiActionError}</span>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setAiActionError('')}
+            className="h-6 px-2.5 text-[11px] rounded-[40px] bg-white border-transparent"
+          >
+            Dismiss
+          </Button>
+        </div>
+      )}
 
       {/* 1. Summary Strip */}
       <div className="bg-[#fbfbff] rounded-[16px] p-4 border-0 space-y-3">
@@ -380,11 +399,16 @@ export default function ExamWizardStepAIReview({
             type="button"
             variant="outline"
             size="sm"
+            disabled={addingMore}
             onClick={() => handleAddMoreQuestions(5)}
             className="h-8 px-3.5 rounded-full"
           >
-            <PlusCircle className="w-3.5 h-3.5 mr-1 text-[#5266eb]" />
-            Add 5 More (Same Settings)
+            {addingMore ? (
+              <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin text-[#5266eb]" />
+            ) : (
+              <PlusCircle className="w-3.5 h-3.5 mr-1 text-[#5266eb]" />
+            )}
+            {addingMore ? 'Generating...' : 'Add 5 More (Same Settings)'}
           </Button>
 
           <Button

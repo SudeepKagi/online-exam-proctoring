@@ -105,6 +105,38 @@ router.post('/invigilator/login', loginLimiter, authController.invigilatorLogin)
 router.post('/student/register', authController.register)
 router.post('/faculty/register', authController.register)
 router.post('/register', authController.register)
+router.get('/session', async (req, res) => {
+  try {
+    const token = extractTokenFromReq(req)
+    if (!token) {
+      return res.status(200).json({ status: 'success', authenticated: false, user: null })
+    }
+    const decoded = authService.verifyToken(token)
+    const userId = decoded?.id || decoded?.sub
+    if (!decoded || !userId) {
+      return res.status(200).json({ status: 'success', authenticated: false, user: null })
+    }
+    if (await isUserSuspended(userId)) {
+      return res.status(200).json({ status: 'success', authenticated: false, user: null })
+    }
+    const user = await authService.getUserById(userId)
+    if (!user) {
+      return res.status(200).json({ status: 'success', authenticated: false, user: null })
+    }
+    return res.status(200).json({
+      status: 'success',
+      authenticated: true,
+      user,
+      id: user.id,
+      email: user.email,
+      fullName: user.fullName || user.name,
+      role: user.role,
+      institutionId: user.institutionId || user.usn || null
+    })
+  } catch (_) {
+    return res.status(200).json({ status: 'success', authenticated: false, user: null })
+  }
+})
 router.get('/me', authenticateToken, authController.me)
 router.post('/onboarding', authenticateToken, authController.onboarding)
 router.post('/forgot-password', authController.forgotPassword)

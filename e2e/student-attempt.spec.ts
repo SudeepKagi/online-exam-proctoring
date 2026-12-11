@@ -141,20 +141,21 @@ test.describe('E2E: Student Attempt Flow', () => {
       await student.page.getByRole('button', { name: /Confirm Submission/i }).click()
       await student.page.waitForURL(url => url.pathname.includes('/student/dashboard'), { timeout: 15000 })
 
-      // 5. Verify Exact Calculated Score (3/3 correct = 60 pts)
+      // 5. Verify submission recorded & score is locked until window ends
       const recordRow = student.page.locator('tr').filter({ hasText: 'Distributed Systems Certification' })
       await expect(recordRow).toBeVisible({ timeout: 10000 })
       await expect(recordRow.locator('text=SUBMITTED')).toBeVisible()
-      await expect(recordRow.locator('text=60 pts')).toBeVisible()
+      await expect(recordRow.locator('text=Results locked')).toBeVisible()
+      await expect(recordRow.locator('text=60 pts')).toHaveCount(0)
 
-      // 6. Navigate to Student Results & Score Breakdown
-      const viewResultsLink = recordRow.getByRole('link', { name: /View Results/i })
-      await expect(viewResultsLink).toBeVisible()
-      await viewResultsLink.click()
+      // 6. Navigate to Student Results & verify 423 Release-Lock countdown screen
+      const releaseStatusLink = recordRow.getByRole('link', { name: /Release Status|View Results/i })
+      await expect(releaseStatusLink).toBeVisible()
+      await releaseStatusLink.click()
       await student.page.waitForURL(url => url.pathname.includes('/student/results/'), { timeout: 10000 })
       await expect(student.page.getByText('Distributed Systems Certification')).toBeVisible()
-      await expect(student.page.getByText('Final Score')).toBeVisible()
-      await expect(student.page.getByText('Passed')).toBeVisible()
+      await expect(student.page.getByText(/Submitted successfully\. Results will be available after/i)).toBeVisible()
+      await expect(student.page.getByText('Final Score')).toHaveCount(0)
 
     } finally {
       await student.close()

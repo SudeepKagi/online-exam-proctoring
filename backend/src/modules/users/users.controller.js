@@ -296,29 +296,35 @@ const usersController = {
         where: { studentId: userId }
       })
 
+      const serverNow = new Date()
       return res.status(200).json({
         status: 'success',
-        exportDate: new Date().toISOString(),
+        exportDate: serverNow.toISOString(),
         user,
-        attempts: attempts.map(a => ({
-          id: a.id,
-          exam: a.exam,
-          status: a.status,
-          score: a.score,
-          startedAt: a.startedAt,
-          submittedAt: a.submittedAt,
-          reviewStatus: a.reviewStatus,
-          isFlagged: a.isFlagged,
-          answers: a.answers,
-          proctoringLogs: a.proctoringLogs.map(l => ({
-            id: String(l.id),
-            eventType: l.eventType,
-            severity: l.severity,
-            hasEvidence: Boolean(l.evidenceKey),
-            metadata: l.metadata,
-            createdAt: l.createdAt
-          }))
-        })),
+        attempts: attempts.map(a => {
+          const resultsReleased = Boolean(a.exam?.endTime && serverNow >= new Date(a.exam.endTime))
+          return {
+            id: a.id,
+            exam: a.exam,
+            status: a.status,
+            score: resultsReleased ? a.score : null,
+            resultsReleased,
+            resultsReleaseAt: a.exam?.endTime ? new Date(a.exam.endTime).toISOString() : null,
+            startedAt: a.startedAt,
+            submittedAt: a.submittedAt,
+            reviewStatus: a.reviewStatus,
+            isFlagged: a.isFlagged,
+            answers: a.answers,
+            proctoringLogs: a.proctoringLogs.map(l => ({
+              id: String(l.id),
+              eventType: l.eventType,
+              severity: l.severity,
+              hasEvidence: Boolean(l.evidenceKey),
+              metadata: l.metadata,
+              createdAt: l.createdAt
+            }))
+          }
+        }),
         readinessReports,
         consents
       })

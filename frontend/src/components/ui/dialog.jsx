@@ -67,18 +67,36 @@ DialogClose.displayName = 'DialogClose'
 
 const DialogContent = React.forwardRef(({ className, children, onClose, ...props }, ref) => {
   const { open, onOpenChange } = React.useContext(DialogContext)
+
+  React.useEffect(() => {
+    if (!open) return
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        onClose?.()
+        onOpenChange?.(false)
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [open, onClose, onOpenChange])
+
   if (!open) return null
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
       <div
-        className="fixed inset-0 bg-[#171721]/60 backdrop-blur-xs transition-opacity animate-in fade-in-0"
-        onClick={() => onOpenChange && onOpenChange(false)}
+        className="fixed inset-0 bg-[#28253b]/35 backdrop-blur-xs transition-opacity animate-in fade-in-0"
+        onClick={() => {
+          onClose?.()
+          onOpenChange?.(false)
+        }}
       />
       <div
         ref={ref}
+        role="dialog"
+        aria-modal="true"
         className={cn(
-          'relative z-50 w-full max-w-lg rounded-t-[20px] sm:rounded-[12px] border border-[#e9eaf2] bg-white p-5 sm:p-6 shadow-[0_8px_30px_rgba(40,37,59,0.08)] max-sm:max-h-[92dvh] overflow-y-auto animate-in zoom-in-95 font-sans',
+          'relative z-50 w-full max-w-lg rounded-t-[20px] sm:rounded-[16px] bg-white p-5 sm:p-6 shadow-[0_8px_30px_rgba(40,37,59,0.08)] max-sm:max-h-[92dvh] overflow-y-auto animate-in zoom-in-95 font-sans',
           className
         )}
         {...props}
@@ -88,6 +106,7 @@ const DialogContent = React.forwardRef(({ className, children, onClose, ...props
           type="button"
           variant="ghost"
           size="icon-xs"
+          aria-label="Close dialog"
           onClick={() => {
             if (onClose) onClose()
             if (onOpenChange) onOpenChange(false)

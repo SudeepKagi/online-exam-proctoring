@@ -155,7 +155,10 @@ ProctorNet runs on an Ubuntu server managed by Systemd and Caddy. Remote deploym
 ## Documentation Index
 
 - [Getting Started](docs/GETTING_STARTED.md): Local development setup guide.
-- [Architecture](docs/ARCHITECTURE.md): System components and data flow overview.
+- [Architecture Overview](docs/ARCHITECTURE.md): System components and data flow overview.
+- [High-Level Design (HLD)](docs/architecture/HLD.md): System context, deployment topology, and security model.
+- [Low-Level Design (LLD)](docs/architecture/LLD.md): Layered modules, ERD, state machines, and sequence diagrams.
+- [Demo Runbook](docs/DEMO.md): Step-by-step live demo script and rollback checklist.
 - [User Guide](docs/USER_GUIDE.md): Step-by-step guide for each role.
 - [Secure Browser](docs/SECURE_BROWSER.md): Lockdown browser setup and status.
 - [Deployment](docs/DEPLOYMENT.md): Production hosting guide.

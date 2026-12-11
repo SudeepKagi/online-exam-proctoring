@@ -153,7 +153,7 @@ export default function StudentDashboardPage() {
             </span>
           </div>
           <p className="text-xs text-[#554e7b] font-[360]">
-            Roll Number: <strong className="text-[#28253b] font-mono font-[480]">{user?.institutionId || '—'}</strong> • Department: <strong className="text-[#28253b] font-[480]">{meta.department || 'Computer Science'}</strong> • Semester: <strong className="text-[#28253b] font-[480]">{meta.semester ? `Sem ${meta.semester}` : '6'}</strong>
+            Roll Number: <strong className="text-[#28253b] font-mono font-[480]">{user?.institutionId || '—'}</strong> • Department: <strong className="text-[#28253b] font-[480]">{meta.department || 'Computer Science'}</strong> • Semester: <strong className="text-[#28253b] font-[480]">{meta.semester ? (String(meta.semester).toLowerCase().startsWith('sem') ? meta.semester : `Sem ${meta.semester}`) : 'Sem 6'}</strong>
           </p>
         </div>
 
@@ -338,27 +338,35 @@ export default function StudentDashboardPage() {
                         </TableCell>
                       </TableRow>
                     ) : (
-                      completed.map((exam) => (
+                      completed.map((exam) => {
+                        const isLocked = exam.resultsReleased === false || (exam.resultsReleaseAt && new Date(exam.resultsReleaseAt) > new Date())
+                        const releaseLabel = exam.resultsReleaseAt
+                          ? new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'short' }).format(new Date(exam.resultsReleaseAt))
+                          : null
+                        return (
                         <TableRow key={exam.id}>
                           <TableCell className="font-[480] text-[#28253b] text-xs">{exam.title}</TableCell>
                           <TableCell className="text-[#554e7b] text-xs font-mono">{exam.courseCode}</TableCell>
                           <TableCell>
                             <Badge variant="outline" className="bg-[#edecfb] text-[#5266eb] border-0 text-[10px] font-[420]">
-                              SUBMITTED
+                              {exam.attemptStatus || 'SUBMITTED'}
                             </Badge>
                           </TableCell>
-                          <TableCell className="font-[480] text-[#28253b] text-xs">
-                            {exam.score != null ? `${exam.score} pts` : 'Evaluated'}
+                          <TableCell className="font-[420] text-[#28253b] text-xs">
+                            {isLocked
+                              ? <span className="text-[#554e7b]">Results locked{releaseLabel ? ` (${releaseLabel})` : ''}</span>
+                              : (exam.score != null ? `${exam.score} pts` : 'Available')}
                           </TableCell>
                           <TableCell className="text-right">
                             <Button asChild variant="ghost" size="sm" className="h-8 px-2.5 text-xs font-[420]">
                               <Link to={exam.attemptId ? `/student/results/${exam.attemptId}` : `/student/exams/${exam.id}/results`}>
-                                View Results <ArrowRight className="w-3 h-3 ml-1" />
+                                {isLocked ? 'Release Status' : 'View Results'} <ArrowRight className="w-3 h-3 ml-1" />
                               </Link>
                             </Button>
                           </TableCell>
                         </TableRow>
-                      ))
+                        )
+                      })
                     )}
                   </TableBody>
                 </Table>
@@ -380,7 +388,12 @@ export default function StudentDashboardPage() {
                     description="Completed examination attempts and grade breakdowns will appear here."
                   />
                 ) : (
-                  completed.map((exam) => (
+                  completed.map((exam) => {
+                    const isLocked = exam.resultsReleased === false || (exam.resultsReleaseAt && new Date(exam.resultsReleaseAt) > new Date())
+                    const releaseLabel = exam.resultsReleaseAt
+                      ? new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'short' }).format(new Date(exam.resultsReleaseAt))
+                      : null
+                    return (
                     <div key={exam.id} className="p-4 space-y-2.5">
                       <div className="flex items-start justify-between gap-2">
                         <div>
@@ -388,19 +401,24 @@ export default function StudentDashboardPage() {
                           <span className="text-[11px] font-mono text-[#554e7b]">{exam.courseCode}</span>
                         </div>
                         <Badge variant="outline" className="bg-[#edecfb] text-[#5266eb] border-0 text-[10px] font-[420]">
-                          SUBMITTED
+                          {exam.attemptStatus || 'SUBMITTED'}
                         </Badge>
                       </div>
                       <div className="flex items-center justify-between text-xs pt-1">
-                        <span className="text-[#554e7b]">Score: <strong className="text-[#28253b] font-[480]">{exam.score != null ? `${exam.score} pts` : 'Evaluated'}</strong></span>
+                        <span className="text-[#554e7b]">
+                          {isLocked
+                            ? `Results locked${releaseLabel ? ` until ${releaseLabel}` : ''}`
+                            : <>Score: <strong className="text-[#28253b] font-[480]">{exam.score != null ? `${exam.score} pts` : 'Available'}</strong></>}
+                        </span>
                         <Button asChild variant="secondary" size="sm" className="h-9 px-3 text-xs font-[420]">
                           <Link to={exam.attemptId ? `/student/results/${exam.attemptId}` : `/student/exams/${exam.id}/results`}>
-                            View Results <ArrowRight className="w-3.5 h-3.5 ml-1" />
+                            {isLocked ? 'Release Status' : 'View Results'} <ArrowRight className="w-3.5 h-3.5 ml-1" />
                           </Link>
                         </Button>
                       </div>
                     </div>
-                  ))
+                    )
+                  })
                 )}
               </div>
             )}

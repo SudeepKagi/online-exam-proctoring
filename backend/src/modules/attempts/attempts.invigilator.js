@@ -78,27 +78,38 @@ async function terminateAttempt(attemptId, invigilatorId, reason = 'Invigilator 
 }
 
 async function autoSubmitExpiredAttempts() {
+  const serverNow = new Date()
   const expired = await prisma.examAttempt.findMany({
-    where: { status: 'IN_PROGRESS', expiresAt: { lt: new Date() } },
+    where: { status: 'IN_PROGRESS', expiresAt: { lt: serverNow } },
     select: { id: true, studentId: true, examId: true }
   })
 
   const results = []
   for (const att of expired) {
     try {
-      const graded = await attemptsSql.submitAndGradeAttempt(att.id)
-      await prisma.examAttempt.update({
-        where: { id: att.id },
+      const claimed = await prisma.examAttempt.updateMany({
+        where: { id: att.id, status: 'IN_PROGRESS' },
         data: { status: 'TIMED_OUT' }
       })
+      if (claimed.count === 0) continue
+
+      const graded = await attemptsSql.submitAndGradeAttempt(att.id, {
+        targetStatus: 'TIMED_OUT',
+        submittedAt: serverNow
+      })
       try {
+        socketEmitter.emitToAttempt(att.id, 'attempt:auto_submitted', {
+          attemptId: att.id,
+          status: 'TIMED_OUT'
+        })
         socketEmitter.emitToInvigilators(att.examId, 'student:auto_submitted', {
           attemptId: att.id,
           studentId: att.studentId,
+          status: 'TIMED_OUT',
           score: graded.score
         })
       } catch (_) {}
-      results.push({ id: att.id, score: graded.score })
+      results.push({ id: att.id, status: 'TIMED_OUT', score: graded.score })
     } catch (e) {
       logger.error({ attemptId: att.id, err: e.message }, 'Failed to auto-submit expired attempt')
     }

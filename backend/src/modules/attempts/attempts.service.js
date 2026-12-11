@@ -7,10 +7,35 @@ const { ROLES, normalizeRole } = require('../../shared/roles')
 const { logger: _logger } = require('../../shared/logging')
 const { ATTEMPT_STATUS, TERMINAL_STATES, ALLOWED_TRANSITIONS } = require('./attempts.constants')
 
-function httpErr(msg, status = 400, code = null) {
+function computeResultReleaseState(exam, role, serverNow = new Date()) {
+  const normRole = normalizeRole(role)
+  const releaseAt = exam?.endTime ? new Date(exam.endTime).toISOString() : null
+  const isStaff = normRole === ROLES.FACULTY || normRole === ROLES.ADMIN
+  if (isStaff) {
+    return { resultsReleased: true, releaseAt, serverTime: serverNow.toISOString() }
+  }
+  // Authoritative Student Rule: results remain locked until exam.endTime passes on server clock
+  const pConfig = exam?.proctoringConfig || {}
+  const resultsReleased = exam?.endTime
+    ? serverNow >= new Date(exam.endTime)
+    : Boolean(pConfig.resultsReleased)
+  return { resultsReleased, releaseAt, serverTime: serverNow.toISOString() }
+}
+
+function sanitizeAttemptForStudent(attempt, resultsReleased) {
+  if (!attempt || typeof attempt !== 'object') return attempt
+  const safe = { ...attempt }
+  if (!resultsReleased) {
+    delete safe.score
+  }
+  return safe
+}
+
+function httpErr(msg, status = 400, code = null, extra = {}) {
   const err = new Error(msg)
   err.status = status
   if (code) err.code = code
+  Object.assign(err, extra)
   return err
 }
 
@@ -98,17 +123,30 @@ class AttemptService {
       throw err
     }
 
-    if (attempt.status === 'IN_PROGRESS' && attempt.expiresAt && new Date() > new Date(attempt.expiresAt)) {
-      await attemptsSql.submitAndGradeAttempt(attemptId)
-      attempt = await prisma.examAttempt.update({
-        where: { id: attemptId },
-        data: { status: 'TIMED_OUT' },
-        include: { exam: true }
+    const serverNow = new Date()
+    if (attempt.status === 'IN_PROGRESS' && attempt.expiresAt && serverNow > new Date(attempt.expiresAt)) {
+      const claimed = await prisma.examAttempt.updateMany({
+        where: { id: attemptId, status: 'IN_PROGRESS' },
+        data: { status: 'TIMED_OUT' }
       })
+      if (claimed.count > 0) {
+        await attemptsSql.submitAndGradeAttempt(attemptId, { targetStatus: 'TIMED_OUT', submittedAt: serverNow })
+      }
+      attempt = await attemptsSql.findAttemptById(attemptId)
+    }
+
+    const examForRelease = attempt.exam || (attempt.examId ? await examsSql.findExamById(attempt.examId) : null)
+    const releaseState = computeResultReleaseState(examForRelease, role, serverNow)
+    const isStudent = normalizeRole(role) === ROLES.STUDENT
+    const safeAttempt = isStudent ? sanitizeAttemptForStudent(attempt, releaseState.resultsReleased) : attempt
+    if (safeAttempt && isStudent) {
+      safeAttempt.resultsReleaseAt = releaseState.releaseAt
+      safeAttempt.resultsReleased = releaseState.resultsReleased
+      safeAttempt.serverTime = releaseState.serverTime
     }
 
     const answers = await attemptsSql.getAttemptAnswers(attemptId)
-    return { attempt, answers: answers || [] }
+    return { attempt: safeAttempt, answers: answers || [], ...releaseState }
   }
 
   async saveAnswer(attemptId, studentId, questionId, selectedOptionIndex, isBookmarked) {
@@ -135,8 +173,15 @@ class AttemptService {
       throw httpErr(`Attempt is not active (current status: ${attempt.status})`, 409, 'ATTEMPT_NOT_ACTIVE')
     }
 
-    if (attempt.expiresAt && new Date() > new Date(attempt.expiresAt)) {
-      await attemptsSql.updateAttemptStatus(attemptId, 'TIMED_OUT')
+    const serverNow = new Date()
+    if (attempt.expiresAt && serverNow > new Date(attempt.expiresAt)) {
+      const claimed = await prisma.examAttempt.updateMany({
+        where: { id: attemptId, status: 'IN_PROGRESS' },
+        data: { status: 'TIMED_OUT' }
+      })
+      if (claimed.count > 0) {
+        await attemptsSql.submitAndGradeAttempt(attemptId, { targetStatus: 'TIMED_OUT', submittedAt: serverNow })
+      }
       throw httpErr('Exam attempt duration has expired', 409, 'ATTEMPT_EXPIRED')
     }
 
@@ -178,31 +223,67 @@ class AttemptService {
       throw httpErr('Cannot submit a suspended attempt.', 409, 'ATTEMPT_SUSPENDED')
     }
 
-    if (attempt.status === 'SUBMITTED' || attempt.status === 'TIMED_OUT') {
-      return { attempt, alreadySubmitted: true }
+    if (attempt.status === 'TERMINATED') {
+      throw httpErr('Attempt has been terminated by invigilator.', 409, 'ATTEMPT_TERMINATED')
     }
 
+    if (attempt.status === 'SUBMITTED' || attempt.status === 'TIMED_OUT') {
+      const examForRelease = attempt.exam || (attempt.examId ? await examsSql.findExamById(attempt.examId) : null)
+      const releaseState = computeResultReleaseState(examForRelease, ROLES.STUDENT, new Date())
+      return {
+        attempt: sanitizeAttemptForStudent(attempt, releaseState.resultsReleased),
+        alreadySubmitted: true,
+        resultsReleaseAt: releaseState.releaseAt,
+        resultsReleased: releaseState.resultsReleased,
+        serverTime: releaseState.serverTime
+      }
+    }
+
+    const serverNow = new Date()
+    const isExpired = Boolean(attempt.expiresAt && serverNow > new Date(attempt.expiresAt))
+    const finalStatus = isExpired ? 'TIMED_OUT' : 'SUBMITTED'
+
     const claimed = await prisma.examAttempt.updateMany({
-      where: { id: attemptId, status: { not: 'SUBMITTED' } },
-      data: { status: 'SUBMITTED' }
+      where: { id: attemptId, status: 'IN_PROGRESS' },
+      data: { status: finalStatus }
     })
 
     if (claimed.count === 0) {
       const latest = await attemptsSql.findAttemptById(attemptId)
-      return { attempt: latest, alreadySubmitted: true }
+      const releaseState = computeResultReleaseState(latest?.exam || attempt.exam, ROLES.STUDENT, serverNow)
+      return {
+        attempt: sanitizeAttemptForStudent(latest, releaseState.resultsReleased),
+        alreadySubmitted: true,
+        resultsReleaseAt: releaseState.releaseAt,
+        resultsReleased: releaseState.resultsReleased,
+        serverTime: releaseState.serverTime
+      }
     }
 
-    const gradedAttempt = await attemptsSql.submitAndGradeAttempt(attemptId)
+    const gradedAttempt = await attemptsSql.submitAndGradeAttempt(attemptId, {
+      targetStatus: finalStatus,
+      submittedAt: serverNow
+    })
 
     try {
       socketEmitter.emitToInvigilators(gradedAttempt.examId, 'student:submitted', {
         attemptId,
         studentId,
+        status: finalStatus,
         score: gradedAttempt.score
       })
     } catch (_) {}
 
-    return { attempt: gradedAttempt, alreadySubmitted: false }
+    const examForRelease = attempt.exam || (attempt.examId ? await examsSql.findExamById(attempt.examId) : null)
+    const releaseState = computeResultReleaseState(examForRelease, ROLES.STUDENT, serverNow)
+    return {
+      attempt: sanitizeAttemptForStudent(gradedAttempt, releaseState.resultsReleased),
+      alreadySubmitted: false,
+      expiredAutoSubmitted: isExpired,
+      resultsReleaseAt: releaseState.releaseAt,
+      resultsReleased: releaseState.resultsReleased,
+      serverTime: releaseState.serverTime
+    }
   }
 
   async suspendAttempt(attemptId, invigilatorId, reason = 'Administrative suspension') {
@@ -307,21 +388,9 @@ class AttemptService {
     const percentage = totalMarks > 0 ? Math.round((score / totalMarks) * 100) : 0
     const isPassed = score >= passingMarks
 
-    const pConfig = exam.proctoringConfig || {}
-    const releasePolicy = pConfig.resultsReleasePolicy || 'IMMEDIATE'
-    const now = new Date()
-    const isWindowClosed = exam.endTime ? now >= new Date(exam.endTime) : true
-
-    let resultsReleased = false
-    if (normRole === ROLES.FACULTY || normRole === ROLES.ADMIN) {
-      resultsReleased = true
-    } else if (releasePolicy === 'IMMEDIATE') {
-      resultsReleased = true
-    } else if (releasePolicy === 'AFTER_WINDOW') {
-      resultsReleased = isWindowClosed
-    } else if (releasePolicy === 'MANUAL') {
-      resultsReleased = Boolean(pConfig.resultsReleased)
-    }
+    const serverNow = new Date()
+    const releaseState = computeResultReleaseState(exam, role, serverNow)
+    const resultsReleased = releaseState.resultsReleased
 
     const answerMap = new Map((attempt.answers || []).map(a => [a.questionId, a]))
     const attemptedCount = attempt.answers?.filter(a => a.selectedOptionIndex !== null && a.selectedOptionIndex !== undefined).length || 0
@@ -362,8 +431,36 @@ class AttemptService {
       })
     } else {
       releaseNotice = exam.endTime
-        ? `Detailed question review will be available after the examination window closes on ${new Date(exam.endTime).toLocaleString()}.`
-        : 'Detailed question review will be released by your instructor.'
+        ? `Results will be available after the examination window closes on ${new Date(exam.endTime).toLocaleString()}.`
+        : 'Results will be released by your instructor.'
+    }
+
+    if (!resultsReleased) {
+      return {
+        attempt: {
+          id: attempt.id,
+          status: attempt.status,
+          startedAt: attempt.startedAt,
+          submittedAt: attempt.submittedAt
+        },
+        exam: {
+          id: exam.id,
+          title: exam.title,
+          courseCode: exam.courseCode,
+          durationMinutes: exam.durationMinutes,
+          startTime: exam.startTime,
+          endTime: exam.endTime
+        },
+        student: {
+          fullName: attempt.student?.fullName,
+          institutionId: attempt.student?.institutionId
+        },
+        resultsReleased: false,
+        releaseAt: releaseState.releaseAt,
+        serverTime: releaseState.serverTime,
+        releaseNotice,
+        questions: null
+      }
     }
 
     return {
@@ -393,8 +490,10 @@ class AttemptService {
         fullName: attempt.student?.fullName,
         institutionId: attempt.student?.institutionId
       },
-      resultsReleased,
-      releaseNotice,
+      resultsReleased: true,
+      releaseAt: releaseState.releaseAt,
+      serverTime: releaseState.serverTime,
+      releaseNotice: null,
       questions: questionReview
     }
   }

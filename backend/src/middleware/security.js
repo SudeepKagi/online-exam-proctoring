@@ -5,7 +5,7 @@ const helmet = require('helmet')
 const rateLimit = require('express-rate-limit')
 const { verifyToken } = require('../utils/jwt')
 const { extractTokenFromReq } = require('../utils/cookies')
-const { ROLES } = require('../shared/roles')
+const { ROLES, normalizeRole } = require('../shared/roles')
 
 const isProd = process.env.NODE_ENV === 'production'
 const allowedOrigins = []
@@ -217,12 +217,29 @@ const apiLimiter = rateLimit({
   message: { error: 'Too many requests for this session. Please try again shortly.' }
 })
 
+const aiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: (req) => (normalizeRole(req.user?.role) === ROLES.ADMIN ? 60 : 25),
+  skip: () => isLoadTestActive(),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => (req.user?.id ? `ai:${req.user.id}` : `ai:${getApiLimiterKey(req)}`),
+  handler: (_req, res) => {
+    return res.status(429).json({
+      code: 'AI_RATE_LIMITED',
+      message: 'AI question generation rate limit exceeded. Please wait a few minutes before trying again.',
+      details: []
+    })
+  }
+})
+
 module.exports = {
   allowedOrigins,
   helmetMiddleware,
   corsMiddleware,
   csrfProtection,
   apiLimiter,
+  aiLimiter,
   getApiLimiterMax,
   getApiLimiterKey
 }

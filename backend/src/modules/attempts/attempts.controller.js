@@ -1,6 +1,9 @@
 const { attemptService } = require('./attempts.service')
 const { markAttemptSebVerified, attemptExamLru } = require('../../middleware/seb')
 const { prisma } = require('../../infra/postgres/client')
+const { assertStaffExamAccess } = require('../../shared/examAccess')
+const { csvCell } = require('../../shared/csv')
+const { ROLES, normalizeRole } = require('../../shared/roles')
 
 async function getReadiness(req, res, next) {
   try {
@@ -63,6 +66,7 @@ async function batchSaveAnswers(req, res, next) {
 async function submitAttempt(req, res, next) {
   try {
     const { attemptId } = req.params
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private')
     const result = await attemptService.submitAttempt(attemptId, req.user.id)
     return res.status(200).json({ status: 'success', ...result })
   } catch (err) {
@@ -161,7 +165,6 @@ async function getVpnStatus(req, res) {
 
 async function getAttemptIncidents(req, res, next) {
   try {
-    const { prisma } = require('../../infra/postgres/client')
     const { formatViolationType } = require('../../shared/violationTypes')
     const { getPresignedReadUrl } = require('../../infra/s3/s3.client')
     const { attemptId } = req.params
@@ -174,10 +177,10 @@ async function getAttemptIncidents(req, res, next) {
         proctoringLogs: { orderBy: { createdAt: 'asc' } }
       }
     })
-
     if (!attempt) {
       return res.status(404).json({ error: { message: 'Attempt not found' } })
     }
+    await assertStaffExamAccess(attempt.examId, req.user)
 
     const formattedIncidents = await Promise.all(
       attempt.proctoringLogs.map(async (log) => {
@@ -242,6 +245,12 @@ async function updateAttemptReview(req, res, next) {
       })
     }
 
+    const existing = await prisma.examAttempt.findUnique({ where: { id: attemptId }, select: { examId: true } })
+    if (!existing) {
+      return res.status(404).json({ code: 'ATTEMPT_NOT_FOUND', message: 'Attempt not found', details: [] })
+    }
+    await assertStaffExamAccess(existing.examId, req.user)
+
     const data = {
       reviewedById: req.user.id,
       reviewedAt: new Date()
@@ -297,12 +306,21 @@ async function exportAttemptIncidentsCsv(req, res, next) {
     if (!attempt) {
       return res.status(404).json({ error: { message: 'Attempt not found' } })
     }
+    await assertStaffExamAccess(attempt.examId, req.user)
 
     const rows = ['Timestamp,Event Type,Formatted Label,Severity,Has Evidence,Evidence Key']
     for (const log of attempt.proctoringLogs) {
-      rows.push(`"${log.createdAt.toISOString()}","${log.eventType}","${formatViolationType(log.eventType)}","${log.severity}","${log.evidenceKey ? 'Yes' : 'No'}","${log.evidenceKey || ''}"`)
+      rows.push([
+        csvCell(log.createdAt.toISOString()),
+        csvCell(log.eventType),
+        csvCell(formatViolationType(log.eventType)),
+        csvCell(log.severity),
+        csvCell(log.evidenceKey ? 'Yes' : 'No'),
+        csvCell(log.evidenceKey || '')
+      ].join(','))
     }
 
+    res.setHeader('Cache-Control', 'no-store')
     res.setHeader('Content-Type', 'text/csv')
     res.setHeader('Content-Disposition', `attachment; filename="incidents-attempt-${attemptId}.csv"`)
     return res.status(200).send(rows.join('\n'))
@@ -314,7 +332,21 @@ async function exportAttemptIncidentsCsv(req, res, next) {
 async function getAttemptResults(req, res, next) {
   try {
     const { attemptId } = req.params
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private')
+    res.set('Pragma', 'no-cache')
     const results = await attemptService.getAttemptResults(attemptId, req.user.id, req.user.role)
+    if (!results.resultsReleased && normalizeRole(req.user?.role) === ROLES.STUDENT) {
+      return res.status(423).json({
+        code: 'RESULTS_LOCKED',
+        message: results.releaseNotice || 'Results are locked until the examination window ends.',
+        releaseAt: results.releaseAt,
+        serverTime: results.serverTime,
+        resultsReleased: false,
+        attempt: results.attempt,
+        exam: results.exam,
+        student: results.student
+      })
+    }
     return res.status(200).json({ status: 'success', ...results })
   } catch (err) {
     next(err)
@@ -324,7 +356,21 @@ async function getAttemptResults(req, res, next) {
 async function getExamResult(req, res, next) {
   try {
     const { examId } = req.params
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private')
+    res.set('Pragma', 'no-cache')
     const results = await attemptService.getStudentExamResult(examId, req.user.id)
+    if (!results.resultsReleased && normalizeRole(req.user?.role) === ROLES.STUDENT) {
+      return res.status(423).json({
+        code: 'RESULTS_LOCKED',
+        message: results.releaseNotice || 'Results are locked until the examination window ends.',
+        releaseAt: results.releaseAt,
+        serverTime: results.serverTime,
+        resultsReleased: false,
+        attempt: results.attempt,
+        exam: results.exam,
+        student: results.student
+      })
+    }
     return res.status(200).json({ status: 'success', ...results })
   } catch (err) {
     next(err)

@@ -629,13 +629,27 @@ test.describe('PHASE 3: Exam-System Invariants & Chaos Verification', () => {
       // Q5 -> Answer [0, 2] (1 correct, 1 wrong) -> -2
       await api.for(student).postRaw(`/api/v1/attempts/${attemptId}/answers`, { questionId: q5Id, selectedOptionIndex: [0, 2] })
 
-      // Submit
+      // Submit (must lock score from student response before window ends)
       const submitRes = await api.for(student).postRaw(`/api/v1/attempts/${attemptId}/submit`, {})
       expect(submitRes.status).toBe(200)
+      expect(submitRes.body?.resultsReleased).toBe(false)
+      expect(submitRes.body?.attempt?.score).toBeUndefined()
 
-      // Expected calculation: 4 - 1 + 0 + 1 - 2 = 2.00
-      const finalScore = Number(submitRes.body?.attempt?.score)
-      expect(finalScore).toBe(2)
+      // Before window end, student results endpoint must return 423 RESULTS_LOCKED
+      const lockedRes = await api.for(student).getRaw(`/api/v1/attempts/${attemptId}/results`)
+      expect(lockedRes.status).toBe(423)
+      expect(lockedRes.body?.code).toBe('RESULTS_LOCKED')
+
+      // Expected calculation verified by faculty owner: 4 - 1 + 0 + 1 - 2 = 2.00
+      const facultyRes = await api.for(faculty).getRaw(`/api/v1/attempts/${attemptId}/results`)
+      expect(facultyRes.status).toBe(200)
+      expect(Number(facultyRes.body?.attempt?.score)).toBe(2)
+
+      // Once exam window closes, student results unlock automatically
+      await setExamScheduleDates(examId, { endTime: new Date(Date.now() - 1000) })
+      const unlockedRes = await api.for(student).getRaw(`/api/v1/attempts/${attemptId}/results`)
+      expect(unlockedRes.status).toBe(200)
+      expect(Number(unlockedRes.body?.attempt?.score)).toBe(2)
     } finally {
       await faculty.close()
       await student.close()

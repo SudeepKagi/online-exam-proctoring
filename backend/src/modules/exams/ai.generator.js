@@ -92,9 +92,31 @@ const questionSchema = z.object({
   flags: z.array(z.string()).default([]),
   isAiSuggested: z.boolean().default(false),
   needsReview: z.boolean().default(false),
-  groundingStatus: z.enum(['VERIFIED', 'NEEDS_REVIEW', 'UNVERIFIED']).default('VERIFIED'),
+  groundingStatus: z.enum(['VERIFIED', 'NEEDS_REVIEW', 'UNVERIFIED', 'TOPIC_ONLY', 'REPAIRED']).default('VERIFIED'),
   isGrounded: z.boolean().default(true)
 })
+
+const strictMcqSchema = z.object({
+  questionText: z.string().trim().min(5).max(1000),
+  options: z.array(z.string().trim().min(1).max(250)).length(4),
+  correctOptionIndex: z.number().int().min(0).max(3),
+  marks: z.number().positive().default(1),
+  negativeMarks: z.number().min(0).default(0),
+  difficulty: z.enum(['EASY', 'MEDIUM', 'HARD']).default('MEDIUM'),
+  confidence: z.number().min(0).max(1).default(0.9),
+  sourcePage: z.union([z.number(), z.string()]).nullable().optional(),
+  supportingExcerpt: z.string().optional().default(''),
+  topic: z.string().optional().default('General'),
+  explanation: z.string().optional().default(''),
+  flags: z.array(z.string()).default([]),
+  isAiSuggested: z.boolean().default(false),
+  needsReview: z.boolean().default(false),
+  groundingStatus: z.enum(['VERIFIED', 'NEEDS_REVIEW', 'UNVERIFIED', 'TOPIC_ONLY', 'REPAIRED']).default('TOPIC_ONLY'),
+  isGrounded: z.boolean().default(false)
+}).refine(
+  (q) => new Set(q.options.map((o) => o.trim().toLowerCase())).size === 4,
+  { message: 'MCQ must have 4 distinct non-empty options' }
+)
 
 const examExtractionSchema = z.object({
   title: z.string().optional().default(''),
@@ -630,18 +652,62 @@ function stripJsonMarkdown(raw) {
 
 const CANDIDATE_GEMINI_MODELS = ['gemini-3.5-flash', 'gemini-3.8-flash', 'gemini-flash-latest']
 
-async function callGemini(apiKey, prompt) {
+function mapProviderError(err) {
+  if (!err) {
+    const e = new Error('AI question generation failed. Please try again or add questions manually.')
+    e.status = 503
+    e.code = 'AI_PROVIDER_UNAVAILABLE'
+    return e
+  }
+  if (err.code === 'AI_GENERATION_NOT_CONFIGURED') return err
+  if (err.name === 'CanceledError' || err.name === 'AbortError' || err.code === 'ERR_CANCELED') {
+    const e = new Error('AI question generation was cancelled.')
+    e.status = 499
+    e.code = 'AI_REQUEST_ABORTED'
+    return e
+  }
+  const status = err.response?.status
+  if (status === 429) {
+    const e = new Error('AI provider rate limit reached. Please wait a moment and retry.')
+    e.status = 429
+    e.code = 'AI_RATE_LIMITED'
+    return e
+  }
+  if (err.code === 'ECONNABORTED' || err.code === 'ETIMEDOUT' || status === 408 || status === 504) {
+    const e = new Error('AI provider request timed out. Try requesting fewer questions or retry.')
+    e.status = 504
+    e.code = 'AI_TIMEOUT'
+    return e
+  }
+  if (status === 401 || status === 403) {
+    const e = new Error('AI provider authentication failed. Contact your administrator.')
+    e.status = 502
+    e.code = 'AI_AUTH_FAILED'
+    return e
+  }
+  const e = new Error('AI generation provider is temporarily unavailable. Please retry or add questions manually.')
+  e.status = 503
+  e.code = 'AI_PROVIDER_UNAVAILABLE'
+  return e
+}
+
+async function callGemini(apiKey, prompt, { signal } = {}) {
   const preferredModel = process.env.GEMINI_MODEL || 'gemini-3.5-flash'
   const modelsToTry = [preferredModel, ...CANDIDATE_GEMINI_MODELS.filter(m => m !== preferredModel)]
 
   let lastErr = null
   for (const model of modelsToTry) {
+    if (signal?.aborted) {
+      const abortErr = new Error('Request aborted')
+      abortErr.name = 'AbortError'
+      throw abortErr
+    }
     try {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`
       const res = await axios.post(url, {
         contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.2, maxOutputTokens: 3500, responseMimeType: 'application/json' }
-      }, { timeout: 25000 })
+        generationConfig: { temperature: 0.25, maxOutputTokens: 6000, responseMimeType: 'application/json' }
+      }, { timeout: 35000, signal })
 
       const rawText = res.data?.candidates?.[0]?.content?.parts?.[0]?.text
       if (!rawText) continue
@@ -649,9 +715,16 @@ async function callGemini(apiKey, prompt) {
       return JSON.parse(cleaned)
     } catch (err) {
       lastErr = err
+      if (err.name === 'CanceledError' || err.name === 'AbortError' || err.code === 'ERR_CANCELED') {
+        throw err
+      }
       const status = err.response?.status
+      if (err instanceof SyntaxError) {
+        logger.warn({ model }, 'Gemini returned non-JSON text; escalating for JSON repair')
+        throw err
+      }
       if ([404, 503, 429].includes(status)) {
-        logger.warn({ model, status, msg: err.response?.data?.error?.message }, 'Gemini model unavailable or under high demand, trying next candidate model')
+        logger.warn({ model, status }, 'Gemini model unavailable or under high demand, trying next candidate model')
         continue
       }
       throw err
@@ -660,17 +733,18 @@ async function callGemini(apiKey, prompt) {
   throw lastErr || new Error('All Gemini candidate models failed')
 }
 
-async function callOpenAI(apiKey, prompt) {
+async function callOpenAI(apiKey, prompt, { signal } = {}) {
   const model = process.env.OPENAI_MODEL || 'gpt-4o-mini'
   const url = 'https://api.openai.com/v1/chat/completions'
   const res = await axios.post(url, {
     model,
     messages: [{ role: 'user', content: prompt }],
-    temperature: 0.2,
+    temperature: 0.25,
     response_format: { type: 'json_object' }
   }, {
     headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-    timeout: 25000
+    timeout: 35000,
+    signal
   })
   const text = res.data?.choices?.[0]?.message?.content
   if (!text) throw new Error('OpenAI returned empty response')
@@ -695,11 +769,14 @@ async function generateExamQuestions({
   language = 'same as material',
   explanations = true,
   avoidDuplicates = true,
+  dedupeAgainstExisting = false,
   isExtractMode = false,
-  existingQuestions = []
+  existingQuestions = [],
+  signal = undefined
 }) {
   const isProd = process.env.NODE_ENV === 'production' || config.isProd
   const targetCount = Math.min(Math.max(1, parseInt(count, 10) || 10), AI_MAX_QUESTIONS_PER_RUN)
+  const effectiveLang = !language || language === 'same as material' ? 'English' : String(language).trim()
   const geminiKey = (process.env.GEMINI_API_KEY || '').trim()
   const openAiKey = (process.env.OPENAI_API_KEY || '').trim()
 
@@ -711,36 +788,120 @@ async function generateExamQuestions({
     throw err
   }
 
-  // 2. Sanitize Text & Capacity Estimation
+  // 2. Sanitize Text & Mode Detection (Document-Grounded vs Topic-Only)
   const sanitizedText = String(syllabusText || '')
     .replace(/<[^>]*>?/gm, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
     .slice(0, 30000)
 
+  const hasSourceMaterial = (Array.isArray(pages) && pages.length > 0) || sanitizedText.length >= 40
   const estimation = estimateSupportedQuestions(sanitizedText)
-  const honestCount = Math.min(targetCount, Math.max(3, estimation.supportedCount))
+  const honestCount = hasSourceMaterial
+    ? Math.min(targetCount, Math.max(3, estimation.supportedCount))
+    : targetCount
 
-  // 3. Page-Aware Chunking
-  const chunks = buildPageAwareChunks(pages, estimation.wordCount, honestCount)
+  // 3. Page-Aware Chunking (only when grounded source exists; otherwise batch in <=15 slices)
+  const chunks = hasSourceMaterial
+    ? buildPageAwareChunks(pages, estimation.wordCount, honestCount)
+    : Array.from({ length: Math.ceil(honestCount / 15) }, (_, idx) => ({
+      chunkIndex: idx,
+      pages: [1],
+      text: '',
+      targetCount: Math.min(15, honestCount - idx * 15)
+    }))
 
-  const executeWithRetry = async (llmFn, promptText) => {
-    try {
-      const rawRes = await llmFn(promptText)
-      const parsed = validateAndRepairExamPayload(rawRes, sanitizedText, avoidDuplicates ? existingQuestions : [])
-      if (parsed.valid) return parsed.data
+  let lastProviderError = null
 
-      const repairPrompt = `The previous JSON had schema violations: ${JSON.stringify(parsed.error?.issues || parsed.error)}.
-Please repair and return strictly valid JSON matching the schema.`
-      const repairedRes = await llmFn(repairPrompt)
-      const repaired = validateAndRepairExamPayload(repairedRes, sanitizedText, avoidDuplicates ? existingQuestions : [])
-      if (repaired.valid) return repaired.data
-      return parsed.data
-    } catch (e) {
-      logger.warn({ err: e.message }, 'LLM invocation failed')
-      return null
+  const filterValidPartialQuestions = (rawObj, expectedSlice) => {
+    const candidateArr = Array.isArray(rawObj?.questions)
+      ? rawObj.questions
+      : Array.isArray(rawObj)
+        ? rawObj
+        : []
+    const normalized = normalizeGeneratedQuestions(candidateArr, sanitizedText, avoidDuplicates ? existingQuestions : [])
+    const validOnes = []
+    let invalidCount = 0
+    for (const q of normalized) {
+      if (hasSourceMaterial) {
+        const res = questionSchema.safeParse(q)
+        if (res.success) validOnes.push(res.data)
+        else invalidCount++
+      } else {
+        const trimmedOpts = (q.options || []).slice(0, 4).map((o) => String(o || '').trim())
+        const coerced = {
+          ...q,
+          options: trimmedOpts,
+          correctOptionIndex: Math.min(3, Math.max(0, Number(q.correctOptionIndex) || 0)),
+          supportingExcerpt: '',
+          groundingStatus: 'TOPIC_ONLY',
+          isGrounded: false
+        }
+        const res = strictMcqSchema.safeParse(coerced)
+        if (res.success) validOnes.push(res.data)
+        else invalidCount++
+      }
+    }
+    return {
+      questions: validOnes,
+      invalidCount,
+      partialMeta: rawObj && typeof rawObj === 'object' ? rawObj : {},
+      enough: validOnes.length >= Math.min(expectedSlice, validOnes.length > 0 ? expectedSlice : 1)
     }
   }
 
+  const executeWithRetry = async (llmFn, promptText, expectedSlice) => {
+    let bestPartial = null
+    let repairContext = ''
+
+    for (let attempt = 0; attempt <= 2; attempt++) {
+      if (signal?.aborted) {
+        const abortErr = new Error('Request aborted')
+        abortErr.name = 'AbortError'
+        throw abortErr
+      }
+      try {
+        const activePrompt = attempt === 0 ? promptText : `${promptText}\n\nREPAIR INSTRUCTION (Attempt ${attempt} of 2): ${repairContext}\nReturn ONLY valid JSON with an array "questions" where EVERY question has "questionText", EXACTLY 4 distinct options in "options", "correctOptionIndex" between 0 and 3, and optional "explanation".`
+        const rawRes = await llmFn(activePrompt)
+        const parsed = validateAndRepairExamPayload(rawRes, sanitizedText, avoidDuplicates ? existingQuestions : [])
+        const partial = filterValidPartialQuestions(rawRes, expectedSlice)
+
+        if (!bestPartial || partial.questions.length > bestPartial.questions.length) {
+          bestPartial = partial
+        }
+
+        if (parsed.valid && partial.questions.length >= expectedSlice && partial.invalidCount === 0) {
+          return {
+            questions: partial.questions,
+            invalidCount: 0,
+            title: parsed.data.title,
+            courseCode: parsed.data.courseCode,
+            subject: parsed.data.subject,
+            description: parsed.data.description
+          }
+        }
+
+        repairContext = partial.questions.length === 0
+          ? `Previous output failed schema validation: ${JSON.stringify(parsed.error?.issues?.slice(0, 3) || parsed.error || 'empty or malformed questions')}.`
+          : `Only ${partial.questions.length} of ${expectedSlice} items passed validation (${partial.invalidCount} had invalid/duplicate options). Return ${expectedSlice} strict 4-option MCQs.`
+      } catch (e) {
+        if (e.name === 'CanceledError' || e.name === 'AbortError' || e.code === 'ERR_CANCELED') {
+          throw e
+        }
+        if (e instanceof SyntaxError && attempt < 2) {
+          repairContext = `Previous response was not valid JSON (${e.message}). Return ONLY raw JSON without prose or markdown.`
+          continue
+        }
+        lastProviderError = e
+        logger.warn({ code: e.response?.status || e.code, attempt }, 'LLM invocation failed')
+        return bestPartial
+      }
+    }
+    return bestPartial
+  }
+
   let rawGeneratedQuestions = []
+  let invalidDroppedDuringParse = 0
   let detectedMetadata = {
     title: '',
     courseCode: '',
@@ -751,18 +912,16 @@ Please repair and return strictly valid JSON matching the schema.`
   }
   let sourceProvider = 'deterministic-mock'
 
-  // Decide LLM caller
-  let activeLlm = null
-  if (geminiKey) {
-    activeLlm = (p) => callGemini(geminiKey, p)
-    sourceProvider = 'gemini'
-  } else if (openAiKey) {
-    activeLlm = (p) => callOpenAI(openAiKey, p)
-    sourceProvider = 'openai'
-  }
+  const providers = []
+  if (geminiKey) providers.push({ name: 'gemini', fn: (p) => callGemini(geminiKey, p, { signal }) })
+  if (openAiKey) providers.push({ name: 'openai', fn: (p) => callOpenAI(openAiKey, p, { signal }) })
 
-  if (activeLlm) {
-    // Process chunks
+  const existingStemsText = existingQuestions.length > 0
+    ? `\nAVOID DUPLICATING THESE EXISTING QUESTIONS:\n${existingQuestions.slice(0, 25).map((q, i) => `${i + 1}. ${String(q.questionText || q).slice(0, 140)}`).join('\n')}`
+    : ''
+
+  for (const prov of providers) {
+    sourceProvider = prov.name
     const chunksToProcess = chunks.length > 0 ? chunks : [{
       chunkIndex: 0,
       pages: [1],
@@ -770,8 +929,10 @@ Please repair and return strictly valid JSON matching the schema.`
       targetCount: honestCount
     }]
 
+    let provQuestions = []
     for (const chunk of chunksToProcess) {
-      const chunkPrompt = `You are an expert university examiner.
+      const chunkPrompt = hasSourceMaterial
+        ? `You are an expert university examiner.
 Generate ${chunk.targetCount} multiple-choice questions strictly from this source material slice:
 """
 ${chunk.text}
@@ -781,17 +942,17 @@ Context / Topic: "${topic}"
 Target count for this slice: ${chunk.targetCount}
 Difficulty setting: "${difficulty}" (If MIXED, distribute according to: ${JSON.stringify(difficultySplit)})
 Question focus: "${focus}"
-Options per question: ${optionsPerQuestion}
-Language: ${language}
-Provide explanations: ${explanations}
+Options per question: 4
+Language: ${effectiveLang}
+Provide explanations: ${explanations}${existingStemsText}
 
 CRITICAL CITATION RULES:
-1. Provide exactly ${optionsPerQuestion} distinct choices per question.
-2. Ground every question with "sourcePage" (must be one of: [${chunk.pages.join(', ')}]) and "supportingExcerpt" (an exact verbatim quote of at least 15 characters directly present in the source slice).
+1. Provide exactly 4 distinct choices per question ("correctOptionIndex" 0..3).
+2. Ground every question with "sourcePage" (one of: [${chunk.pages.join(', ')}]) and "supportingExcerpt" (exact verbatim quote >= 15 chars from the source slice).
 3. Do not include answer giveaways or hints in the question stem.
 4. Extract title, courseCode, and description ONLY if clearly stated in this text; otherwise leave them as empty strings.
 
-Return ONLY valid JSON matching this schema:
+Return ONLY valid JSON:
 {
   "title": "",
   "courseCode": "",
@@ -801,7 +962,7 @@ Return ONLY valid JSON matching this schema:
   "questions": [
     {
       "questionText": "Question text",
-      "options": ["Choice 1", "Choice 2", "Choice 3", "Choice 4"],
+      "options": ["Choice A", "Choice B", "Choice C", "Choice D"],
       "correctOptionIndex": 0,
       "difficulty": "MEDIUM",
       "confidence": 0.95,
@@ -812,56 +973,131 @@ Return ONLY valid JSON matching this schema:
     }
   ]
 }`
+        : `You are an expert university examiner.
+Generate exactly ${chunk.targetCount} rigorous, self-contained multiple-choice questions on the topic: "${topic}".
+Difficulty setting: "${difficulty}" (If MIXED, distribute according to: ${JSON.stringify(difficultySplit)})
+Question focus: "${focus}"
+Language: ${effectiveLang}
+Provide concise explanations: ${explanations ? 'true' : 'false'}${existingStemsText}
 
-      const chunkResult = await executeWithRetry(activeLlm, chunkPrompt)
+STRICT RULES:
+1. Return ONLY valid JSON with no markdown, prose, or wrapper text.
+2. Every question MUST have "questionText", EXACTLY 4 distinct plausible options in "options", and EXACTLY 1 valid "correctOptionIndex" (integer 0, 1, 2, or 3).
+3. Ensure diverse subtopics within "${topic}" and do not repeat questions.
+4. Do not leak the answer in the question stem.
+
+Return ONLY this JSON structure:
+{
+  "title": "${topic} Assessment",
+  "courseCode": "",
+  "subject": "${topic}",
+  "description": "",
+  "studentInstructions": "",
+  "questions": [
+    {
+      "questionText": "Clear conceptual or scenario-based MCQ question",
+      "options": ["Option A", "Option B", "Option C", "Option D"],
+      "correctOptionIndex": 0,
+      "difficulty": "${difficulty === 'MIXED' ? 'MEDIUM' : difficulty}",
+      "topic": "${topic}",
+      "explanation": "Concise rationale for the correct answer"
+    }
+  ]
+}`
+
+      const chunkResult = await executeWithRetry(prov.fn, chunkPrompt, chunk.targetCount)
+      if (chunkResult?.invalidCount) invalidDroppedDuringParse += chunkResult.invalidCount
       if (chunkResult?.questions?.length > 0) {
-        rawGeneratedQuestions.push(...chunkResult.questions)
+        provQuestions.push(...chunkResult.questions)
         if (!detectedMetadata.title && chunkResult.title) detectedMetadata.title = chunkResult.title
         if (!detectedMetadata.courseCode && chunkResult.courseCode) detectedMetadata.courseCode = chunkResult.courseCode
         if (!detectedMetadata.subject && chunkResult.subject) detectedMetadata.subject = chunkResult.subject
         if (!detectedMetadata.description && chunkResult.description) detectedMetadata.description = chunkResult.description
       }
     }
+
+    if (provQuestions.length > 0) {
+      rawGeneratedQuestions = provQuestions
+      break
+    }
   }
 
-  // 4. Production Failure Check: If in production and 0 questions generated by LLM, fail cleanly
-  if (isProd && rawGeneratedQuestions.length === 0) {
-    const err = new Error('AI generation provider failed or returned no questions. Please try again or create questions manually.')
-    err.status = 502
-    err.code = 'AI_PROVIDER_UNAVAILABLE'
-    throw err
+  // 4. Configured Provider Error Check: Surface clean mapped error if provider call threw and produced 0 questions
+  if (rawGeneratedQuestions.length === 0 && (isProd || (providers.length > 0 && lastProviderError))) {
+    throw mapProviderError(lastProviderError)
   }
 
-  // 5. In Non-Production: Allow Mock Generation if LLM gave 0 questions
+  // 5. In Non-Production without API keys: Deterministic Mock Generation
   if (rawGeneratedQuestions.length === 0) {
-    rawGeneratedQuestions = generateFallbackQuestions(topic, sanitizedText, difficulty, honestCount)
     sourceProvider = 'deterministic-mock'
+    rawGeneratedQuestions = generateFallbackQuestions(topic, sanitizedText, difficulty, honestCount)
+    if (!hasSourceMaterial) {
+      rawGeneratedQuestions = rawGeneratedQuestions.map((q) => ({
+        ...q,
+        options: (q.options || []).slice(0, 4),
+        groundingStatus: 'TOPIC_ONLY',
+        isGrounded: false
+      }))
+    }
   }
 
-  // 6. Server-Side Verbatim Citation Verification: Drop Hallucinated Questions
-  const { acceptedQuestions, rejectedCount, rejectionReasons } = verifyAndFilterGroundedQuestions(
-    rawGeneratedQuestions,
-    pages,
-    sanitizedText
-  )
+  // 6. Verification & Filtering (Document-Grounded vs Topic-Only)
+  let acceptedQuestions
+  let rejectedCount = invalidDroppedDuringParse
+  const rejectionReasons = {}
+  if (invalidDroppedDuringParse > 0) {
+    rejectionReasons.INVALID_SCHEMA = invalidDroppedDuringParse
+  }
 
-  // 7. Audit Logging (Zero file text in logs)
+  if (hasSourceMaterial) {
+    const verified = verifyAndFilterGroundedQuestions(rawGeneratedQuestions, pages, sanitizedText)
+    acceptedQuestions = verified.acceptedQuestions
+    rejectedCount += verified.rejectedCount
+    Object.assign(rejectionReasons, verified.rejectionReasons)
+  } else {
+    acceptedQuestions = rawGeneratedQuestions
+  }
+
+  // Filter out duplicates against existing questions & within batch when dedupeAgainstExisting is requested
+  if (dedupeAgainstExisting) {
+    const seenStems = [...existingQuestions.map((q) => q.questionText || q)]
+    const deduped = []
+    for (const q of acceptedQuestions) {
+      const isDup = seenStems.some((stem) => calculateSimilarity(q.questionText, stem) >= 0.80)
+      if (isDup) {
+        rejectedCount++
+        rejectionReasons.DUPLICATE_QUESTION = (rejectionReasons.DUPLICATE_QUESTION || 0) + 1
+      } else {
+        seenStems.push(q.questionText)
+        deduped.push(q)
+      }
+    }
+    acceptedQuestions = deduped
+  }
+
+  acceptedQuestions = acceptedQuestions.slice(0, targetCount)
+
+  // 7. Audit Logging (Zero secrets / zero raw prompt dumps)
   logger.info(
     {
       provider: sourceProvider,
       model: sourceProvider === 'gemini' ? (process.env.GEMINI_MODEL || 'gemini-3.5-flash') : sourceProvider === 'openai' ? 'gpt-4o-mini' : 'fixture-rules',
+      mode: hasSourceMaterial ? 'document-grounded' : 'topic-only',
       requestedCount: targetCount,
       honestCount,
       acceptedCount: acceptedQuestions.length,
       rejectedCount,
       rejectionReasons
     },
-    'AI question generation completed with citation verification'
+    'AI question generation completed'
   )
 
-  const honestyNote = acceptedQuestions.length < targetCount
+  const partialSuccess = acceptedQuestions.length > 0 && (acceptedQuestions.length < targetCount || rejectedCount > 0)
+  const honestyNote = hasSourceMaterial && acceptedQuestions.length < targetCount
     ? `The provided material reliably grounds about ${acceptedQuestions.length} questions (requested: ${targetCount}). ${rejectedCount} unverified or ungrounded questions were dropped.`
-    : null
+    : rejectedCount > 0 && acceptedQuestions.length > 0
+      ? `Returned ${acceptedQuestions.length} valid unique questions (${rejectedCount} duplicate or malformed items skipped).`
+      : null
 
   return {
     title: detectedMetadata.title || `${topic} Assessment`,
@@ -873,11 +1109,15 @@ Return ONLY valid JSON matching this schema:
     markingScheme: { positive: 1, negative: 0 },
     questions: acceptedQuestions,
     source: sourceProvider,
+    mode: hasSourceMaterial ? 'document-grounded' : 'topic-only',
+    rejectedCount,
+    rejectionReasons,
+    partialSuccess,
     honestyNote,
     aiAudit: {
       provider: sourceProvider,
       modelName: sourceProvider === 'gemini' ? (process.env.GEMINI_MODEL || 'gemini-3.5-flash') : sourceProvider === 'openai' ? 'gpt-4o-mini' : 'deterministic-mock',
-      promptVersion: '2.2.0',
+      promptVersion: '2.3.0',
       extractionStats: {
         totalPages: pages?.length || 1,
         totalWords: estimation.wordCount,
@@ -889,9 +1129,9 @@ Return ONLY valid JSON matching this schema:
         difficulty,
         difficultySplit,
         focus,
-        optionsPerQuestion,
+        optionsPerQuestion: 4,
         allowMultiple,
-        language,
+        language: effectiveLang,
         explanations
       }
     }

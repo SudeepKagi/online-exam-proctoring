@@ -1,5 +1,11 @@
 'use strict'
 
+const crypto = require('crypto')
+const { z } = require('zod')
+const { prisma } = require('../../infra/postgres/client')
+const { logger } = require('../../shared/logging')
+const { ROLES, normalizeRole } = require('../../shared/roles')
+const { BoundedLruCache } = require('../../infra/redis/lruCache')
 const {
   generateExamQuestions,
   estimateSupportedQuestions,
@@ -9,6 +15,19 @@ const {
 } = require('./ai.generator')
 const { aiJobsService } = require('./ai.jobs.service')
 const { invigilatorService } = require('./invigilator.service')
+
+const aiIdempotencyCache = new BoundedLruCache({ maxEntries: 500, defaultTtlMs: 30 * 1000 })
+const aiInflightPromises = new Map()
+
+const generateQuestionsBodySchema = z.object({
+  topic: z.string().trim().min(2, 'Topic must be at least 2 characters').max(200, 'Topic cannot exceed 200 characters'),
+  syllabusText: z.string().max(50000, 'Syllabus excerpt cannot exceed 50,000 characters').optional().default(''),
+  difficulty: z.enum(['EASY', 'MEDIUM', 'HARD', 'MIXED']).optional().default('MEDIUM'),
+  count: z.coerce.number().int().min(1, 'Count must be at least 1').max(50, 'Maximum 50 questions can be generated at once').optional().default(5),
+  language: z.string().trim().min(2).max(40).optional().default('English')
+})
+
+const uuidSchema = z.string().uuid('Invalid exam identifier')
 
 async function checkAiPreflight(req, res, next) {
   try {
@@ -47,25 +66,215 @@ async function regenerateQuestion(req, res, next) {
   }
 }
 
-async function generateQuestions(req, res, next) {
+async function generateBatch(req, res, next) {
+  const startTimeMs = Date.now()
   try {
-    const { topic, syllabusText, difficulty, count } = req.body || {}
-    if (!topic) {
-      return res.status(400).json({ error: { message: 'Topic is required for question generation' } })
+    const bodyCheck = generateQuestionsBodySchema.safeParse(req.body || {})
+    if (!bodyCheck.success) {
+      return res.status(400).json({
+        code: 'VALIDATION_ERROR',
+        message: bodyCheck.error.issues?.[0]?.message || 'Invalid AI generation parameters',
+        details: bodyCheck.error.issues
+      })
     }
-    const result = await generateExamQuestions({
-      topic,
-      syllabusText,
-      difficulty: difficulty || 'MEDIUM',
-      count: count || 5
-    })
-    return res.status(200).json({
-      status: 'success',
-      source: result.source,
-      count: result.questions.length,
-      questions: result.questions
-    })
+    const { topic, syllabusText, difficulty, count, language } = bodyCheck.data
+    const existingQuestions = Array.isArray(req.body?.existingQuestions) ? req.body.existingQuestions : []
+
+    const abortController = new AbortController()
+    const onClose = () => {
+      if (!res.writableEnded) abortController.abort()
+    }
+    res.on('close', onClose)
+
+    try {
+      const result = await generateExamQuestions({
+        topic,
+        syllabusText,
+        difficulty,
+        count,
+        language,
+        existingQuestions,
+        dedupeAgainstExisting: true,
+        signal: abortController.signal
+      })
+      if (!result.questions || result.questions.length === 0) {
+        return res.status(422).json({
+          code: 'AI_NO_VALID_QUESTIONS',
+          message: 'No valid unique questions could be generated for that topic/input.',
+          details: []
+        })
+      }
+      logger.info({
+        action: 'AI_WIZARD_BATCH_GENERATED',
+        userId: req.user?.id,
+        topic,
+        count: result.questions.length,
+        source: result.source,
+        latencyMs: Date.now() - startTimeMs
+      }, 'Audit log: AI wizard batch generation')
+      return res.status(200).json({
+        status: 'success',
+        source: result.source,
+        mode: result.mode,
+        count: result.questions.length,
+        rejectedCount: result.rejectedCount || 0,
+        partialSuccess: Boolean(result.partialSuccess),
+        warning: result.honestyNote || null,
+        questions: result.questions
+      })
+    } finally {
+      res.off('close', onClose)
+    }
   } catch (err) {
+    if (err.code === 'AI_REQUEST_ABORTED' || err.status === 499) {
+      if (!res.headersSent) {
+        return res.status(499).json({ code: 'AI_REQUEST_ABORTED', message: 'Question generation was cancelled.', details: [] })
+      }
+      return
+    }
+    if (err.status && err.code) {
+      return res.status(err.status).json({ code: err.code, message: err.message, details: [] })
+    }
+    next(err)
+  }
+}
+
+async function generateQuestions(req, res, next) {
+  const startTimeMs = Date.now()
+  try {
+    const idCheck = uuidSchema.safeParse(req.params?.id)
+    if (!idCheck.success) {
+      return res.status(400).json({
+        code: 'INVALID_EXAM_ID',
+        message: 'Invalid examination identifier',
+        details: idCheck.error.issues
+      })
+    }
+    const examId = idCheck.data
+
+    const bodyCheck = generateQuestionsBodySchema.safeParse(req.body || {})
+    if (!bodyCheck.success) {
+      return res.status(400).json({
+        code: 'VALIDATION_ERROR',
+        message: bodyCheck.error.issues?.[0]?.message || 'Invalid AI generation parameters',
+        details: bodyCheck.error.issues
+      })
+    }
+    const { topic, syllabusText, difficulty, count, language } = bodyCheck.data
+
+    const exam = await prisma.exam.findUnique({
+      where: { id: examId },
+      select: {
+        id: true,
+        createdById: true,
+        questions: { select: { questionText: true } }
+      }
+    })
+    if (!exam) {
+      return res.status(404).json({ code: 'EXAM_NOT_FOUND', message: 'Exam not found', details: [] })
+    }
+    const normRole = normalizeRole(req.user?.role)
+    if (normRole !== ROLES.ADMIN && exam.createdById !== req.user?.id) {
+      return res.status(403).json({ code: 'FORBIDDEN', message: 'You do not have permission to generate questions for this exam', details: [] })
+    }
+
+    const explicitIdempotencyKey = String(req.headers['idempotency-key'] || '').trim()
+    const payloadHash = crypto
+      .createHash('sha256')
+      .update(JSON.stringify({ examId, userId: req.user?.id, topic, syllabusText, difficulty, count, language }))
+      .digest('hex')
+      .slice(0, 24)
+    const cacheKey = explicitIdempotencyKey
+      ? `idem:${req.user?.id}:${examId}:${explicitIdempotencyKey}`
+      : `inflight:${req.user?.id}:${payloadHash}`
+
+    if (explicitIdempotencyKey) {
+      const cached = aiIdempotencyCache.get(cacheKey)
+      if (cached) {
+        return res.status(200).json({ ...cached, deduplicated: true })
+      }
+    }
+
+    const abortController = new AbortController()
+    const onClose = () => {
+      if (!res.writableEnded) abortController.abort()
+    }
+    res.on('close', onClose)
+
+    try {
+      let runPromise = aiInflightPromises.get(cacheKey)
+      if (!runPromise) {
+        runPromise = (async () => {
+          const result = await generateExamQuestions({
+            topic,
+            syllabusText,
+            difficulty,
+            count,
+            language,
+            existingQuestions: exam.questions || [],
+            dedupeAgainstExisting: true,
+            signal: abortController.signal
+          })
+          return {
+            status: 'success',
+            source: result.source,
+            mode: result.mode,
+            requestedCount: count,
+            count: result.questions.length,
+            rejectedCount: result.rejectedCount || 0,
+            partialSuccess: Boolean(result.partialSuccess),
+            warning: result.honestyNote || null,
+            questions: result.questions
+          }
+        })()
+        aiInflightPromises.set(cacheKey, runPromise)
+      }
+
+      const responsePayload = await runPromise
+      aiInflightPromises.delete(cacheKey)
+
+      if (responsePayload.count === 0) {
+        return res.status(422).json({
+          code: 'AI_NO_VALID_QUESTIONS',
+          message: 'No unique valid questions could be synthesized for that topic/input. Try broadening the topic or adding questions manually.',
+          details: []
+        })
+      }
+
+      if (explicitIdempotencyKey) {
+        aiIdempotencyCache.set(cacheKey, responsePayload)
+      }
+
+      logger.info({
+        action: 'AI_QUESTIONS_GENERATED',
+        userId: req.user?.id,
+        examId,
+        topic,
+        difficulty,
+        language,
+        requestedCount: count,
+        returnedCount: responsePayload.count,
+        rejectedCount: responsePayload.rejectedCount,
+        source: responsePayload.source,
+        mode: responsePayload.mode,
+        latencyMs: Date.now() - startTimeMs
+      }, 'Audit log: AI question generation')
+
+      return res.status(200).json(responsePayload)
+    } finally {
+      aiInflightPromises.delete(cacheKey)
+      res.off('close', onClose)
+    }
+  } catch (err) {
+    if (err.code === 'AI_REQUEST_ABORTED' || err.status === 499) {
+      if (!res.headersSent) {
+        return res.status(499).json({ code: 'AI_REQUEST_ABORTED', message: 'Question generation was cancelled.', details: [] })
+      }
+      return
+    }
+    if (err.status && err.code) {
+      return res.status(err.status).json({ code: err.code, message: err.message, details: [] })
+    }
     next(err)
   }
 }
@@ -285,5 +494,6 @@ module.exports = {
   deleteDraft,
   getInstitutionSebStatus,
   checkAiPreflight,
-  regenerateQuestion
+  regenerateQuestion,
+  generateBatch
 }
