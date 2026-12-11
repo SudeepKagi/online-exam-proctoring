@@ -25,7 +25,7 @@ export function AuthProvider({ children }) {
     let mounted = true
     const checkSession = async () => {
       try {
-        const res = await api.get('/auth/me')
+        const res = await api.get('/auth/session')
         if (res.data?.user && mounted) {
           setUser(res.data.user)
           setRole(res.data.user.role)

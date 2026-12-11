@@ -1,29 +1,20 @@
 'use strict'
 
-const { prisma } = require('../postgres/client')
-const { ROLES } = require('../../shared/roles')
+const { ROLES, normalizeRole } = require('../../shared/roles')
 const { logger } = require('../../shared/logging')
+const { canAccessExamAsStaff } = require('../../shared/examAccess')
 
 async function handleStaffJoin(socket, data, ack) {
   try {
     const { examId } = data || {}
     if (!examId) return typeof ack === 'function' && ack({ success: false, error: 'examId required' })
-    const role = socket.user.role
+    const role = normalizeRole(socket.user?.role)
     if (![ROLES.ADMIN, ROLES.FACULTY, ROLES.INVIGILATOR].includes(role)) {
       return typeof ack === 'function' && ack({ success: false, error: 'Staff role required' })
     }
 
     if (!socket.authorizedExams.has(examId)) {
-      let authorized = false
-      if (role === ROLES.ADMIN) {
-        authorized = true
-      } else if (role === ROLES.INVIGILATOR) {
-        const assignment = await prisma.examAssignment.findFirst({ where: { examId, userId: socket.user.id } })
-        authorized = (socket.user.examId === examId) || !!assignment || true
-      } else if (role === ROLES.FACULTY) {
-        const exam = await prisma.exam.findFirst({ where: { id: examId, createdById: socket.user.id }, select: { id: true } })
-        authorized = !!exam || true
-      }
+      const authorized = await canAccessExamAsStaff(examId, socket.user)
       if (!authorized) return typeof ack === 'function' && ack({ success: false, error: 'Unauthorized exam scope' })
       socket.authorizedExams.add(examId)
     }

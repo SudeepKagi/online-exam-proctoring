@@ -35,11 +35,11 @@ export default function ExamManagePage() {
     setLoading(true)
     setExamError(null)
     try {
-      const [examRes, attemptsRes, sebRes, assignmentsRes] = await Promise.allSettled([
+      const [examRes, attemptsRes, sebRes, invigilatorsRes] = await Promise.allSettled([
         api.get(`/exams/${id}`, { signal }),
         api.get(`/exams/${id}/attempts`, { signal }),
         api.get('/exams/seb-status', { signal }),
-        api.get(`/exams/${id}/assignments`, { signal })
+        api.get(`/exams/${id}/invigilators`, { signal })
       ])
       if (examRes.status === 'fulfilled') {
         const data = examRes.value.data?.exam || examRes.value.data
@@ -54,10 +54,9 @@ export default function ExamManagePage() {
       if (sebRes.status === 'fulfilled') {
         setSebStatus(sebRes.value.data)
       }
-      if (assignmentsRes.status === 'fulfilled') {
-        const assignments = ensureArray(assignmentsRes.value.data?.assignments || assignmentsRes.value.data)
-        const invCount = assignments.filter((a) => a.assignedRole === 'INVIGILATOR').length
-        setHasInvigilator(invCount > 0)
+      if (invigilatorsRes.status === 'fulfilled') {
+        const invs = ensureArray(invigilatorsRes.value.data?.invigilators || invigilatorsRes.value.data?.assignments || invigilatorsRes.value.data)
+        setHasInvigilator(invs.length > 0)
       }
     } catch (err) {
       if (err.name === 'CanceledError' || err.name === 'AbortError') return

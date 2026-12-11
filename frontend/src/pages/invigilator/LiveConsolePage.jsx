@@ -33,7 +33,8 @@ export default function LiveConsolePage() {
       if (assignedExamId && list.some(e => e.id === assignedExamId)) {
         setSelectedExamId(assignedExamId)
       } else if (list.length > 0) {
-        setSelectedExamId(list[0].id)
+        const preferred = list.find(e => e.status === 'ACTIVE' || e.status === 'PUBLISHED') || list[0]
+        setSelectedExamId(preferred.id)
       }
     }).catch(() => {})
   }, [user])

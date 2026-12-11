@@ -78,18 +78,22 @@ export default function QuestionCard({
       <CardFooter className="py-3 px-6 border-t border-[#e9eaf2] flex items-center justify-between bg-[#fbfbff]">
         <div className="flex gap-2">
           <Button
+            type="button"
+            variant="secondary"
             size="sm"
             onClick={onPrev}
             disabled={currentIndex === 0}
-            className="gap-1 text-xs font-[420] rounded-[40px] px-3.5 h-8 bg-[rgba(82,102,235,0.08)] hover:bg-[rgba(82,102,235,0.14)] text-[#28253b] border-0 cursor-pointer disabled:opacity-40"
+            className="gap-1 text-xs font-[420] rounded-[40px] px-3.5 h-8 bg-[rgba(82,102,235,0.10)] hover:bg-[rgba(82,102,235,0.16)] text-[#28253b] border-0 cursor-pointer disabled:opacity-50"
           >
             <ChevronLeft className="w-4 h-4" /> Previous
           </Button>
           <Button
+            type="button"
+            variant="secondary"
             size="sm"
             onClick={onToggleBookmark}
             className={`text-xs gap-1.5 font-[420] rounded-[40px] px-3.5 h-8 border-0 cursor-pointer ${
-              isBookmarked ? 'bg-[rgba(82,102,235,0.18)] text-[#28253b]' : 'bg-[rgba(82,102,235,0.08)] hover:bg-[rgba(82,102,235,0.14)] text-[#28253b]'
+              isBookmarked ? 'bg-[rgba(82,102,235,0.20)] text-[#28253b]' : 'bg-[rgba(82,102,235,0.10)] hover:bg-[rgba(82,102,235,0.16)] text-[#28253b]'
             }`}
           >
             <Bookmark className="w-3.5 h-3.5 text-[#5266eb]" /> Bookmark
