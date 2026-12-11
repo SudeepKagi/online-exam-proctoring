@@ -19,7 +19,8 @@ import {
   AlertCircle,
   HelpCircle,
   FileText,
-  RefreshCw
+  RefreshCw,
+  Lock
 } from 'lucide-react'
 
 export default function StudentResultsPage() {
@@ -27,13 +28,20 @@ export default function StudentResultsPage() {
   const navigate = useNavigate()
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
+  const [lockedData, setLockedData] = useState(null)
+  const [countdownSec, setCountdownSec] = useState(null)
   const [data, setData] = useState(null)
 
-  usePageTitle(data?.exam?.title ? `${data.exam.title} — Results` : 'Examination Results')
+  usePageTitle(
+    (data?.exam?.title || lockedData?.exam?.title)
+      ? `${data?.exam?.title || lockedData?.exam?.title} — Results`
+      : 'Examination Results'
+  )
 
   const fetchResults = useCallback(async (signal) => {
     setLoading(true)
     setError(null)
+    setLockedData(null)
     try {
       let endpoint = ''
       if (attemptId) {
@@ -48,11 +56,35 @@ export default function StudentResultsPage() {
       setData(res.data)
     } catch (err) {
       if (err.name === 'CanceledError' || err.name === 'AbortError') return
-      setError(mapClientError(err, 'retry'))
+      if (err.response?.status === 423 || err.response?.data?.code === 'RESULTS_LOCKED') {
+        const payload = err.response?.data || {}
+        const serverOffset = payload.serverTime
+          ? new Date(payload.serverTime).getTime() - Date.now()
+          : 0
+        setLockedData({ ...payload, serverOffset })
+      } else {
+        setError(mapClientError(err, 'retry'))
+      }
     } finally {
       setLoading(false)
     }
   }, [attemptId, examId])
+
+  useEffect(() => {
+    if (!lockedData?.releaseAt) return
+    const targetMs = new Date(lockedData.releaseAt).getTime()
+    const offset = lockedData.serverOffset || 0
+    const tick = () => {
+      const rem = Math.max(0, Math.ceil((targetMs - (Date.now() + offset)) / 1000))
+      setCountdownSec(rem)
+      if (rem === 0) {
+        fetchResults()
+      }
+    }
+    tick()
+    const timer = setInterval(tick, 1000)
+    return () => clearInterval(timer)
+  }, [lockedData, fetchResults])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -66,6 +98,71 @@ export default function StudentResultsPage() {
         <div className="max-w-4xl mx-auto space-y-6 animate-pulse">
           <div className="h-44 bg-[#edecfb] rounded-[16px]" />
           <div className="h-64 bg-[#fbfbff] rounded-[16px]" />
+        </div>
+      </DashboardShell>
+    )
+  }
+
+  if (lockedData || (data && data.resultsReleased === false)) {
+    const info = lockedData || data
+    const releaseAtIso = info.releaseAt || info.exam?.endTime
+    const formattedRelease = releaseAtIso
+      ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZoneName: 'short' }).format(new Date(releaseAtIso))
+      : null
+    const fmtSec = (sec) => {
+      if (sec === null || sec === undefined) return ''
+      const h = Math.floor(sec / 3600)
+      const m = Math.floor((sec % 3600) / 60)
+      const s = sec % 60
+      return h > 0
+        ? `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+        : `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+    }
+
+    return (
+      <DashboardShell title="Examination Results">
+        <div className="max-w-xl mx-auto my-12 text-center p-8 bg-[#edecfb] rounded-[24px] space-y-4">
+          <div className="w-12 h-12 mx-auto rounded-full bg-white flex items-center justify-center text-[#5266eb]">
+            <Lock className="w-6 h-6" />
+          </div>
+          <div className="space-y-1">
+            {info.exam?.courseCode && (
+              <Badge className="bg-white text-[#28253b] border-0 text-[10px] font-[420]">
+                {info.exam.courseCode}
+              </Badge>
+            )}
+            <h2 className="text-lg font-[480] text-[#28253b]">
+              {info.exam?.title || 'Results Pending Window Close'}
+            </h2>
+          </div>
+          <p className="text-xs text-[#554e7b] font-[360] leading-relaxed">
+            {formattedRelease
+              ? `Submitted successfully. Results will be available after ${formattedRelease}.`
+              : info.message || 'Results will become visible after the examination window ends.'}
+          </p>
+          {countdownSec !== null && countdownSec > 0 && (
+            <div data-testid="locked-results-countdown" className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white text-xs font-[480] text-[#28253b]">
+              <Clock className="w-3.5 h-3.5 text-[#5266eb]" />
+              <span>Unlocks in</span>
+              <span className="font-mono text-[#5266eb]">{fmtSec(countdownSec)}</span>
+            </div>
+          )}
+          <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
+            <Button
+              variant="primary"
+              onClick={() => navigate('/student/dashboard')}
+              className="rounded-[32px] px-6 flex items-center gap-1.5"
+            >
+              <ArrowLeft className="w-4 h-4" /> Return to Dashboard
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => fetchResults()}
+              className="rounded-[32px] px-6 flex items-center gap-1.5 bg-white border-transparent text-[#28253b]"
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Check Status
+            </Button>
+          </div>
         </div>
       </DashboardShell>
     )

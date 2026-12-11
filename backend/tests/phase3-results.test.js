@@ -50,13 +50,13 @@ describe('Phase 3: Student Results & Score Breakdown Suite', () => {
         title: `Immediate Results Exam ${randomSuffix}`,
         courseCode: `CS-IMM-${randomSuffix}`,
         createdById: facultyUser.id,
-        startTime: new Date(now.getTime() - 60000),
-        endTime: new Date(now.getTime() + 7200000),
+        startTime: new Date(now.getTime() - 3600000),
+        endTime: new Date(now.getTime() - 60000), // Window already closed -> results unlocked
         durationMinutes: 60,
         status: 'PUBLISHED',
         proctoringConfig: {
           sebRequired: false,
-          resultsReleasePolicy: 'IMMEDIATE'
+          resultsReleasePolicy: 'AFTER_WINDOW'
         },
         questions: {
           create: [
@@ -239,7 +239,7 @@ describe('Phase 3: Student Results & Score Breakdown Suite', () => {
     await prisma.examAttempt.delete({ where: { id: attempt.id } })
   })
 
-  it('4. Zero Answer Leakage Invariant: AFTER_WINDOW policy hides question breakdown while window is open', async () => {
+  it('4. Zero Score & Answer Leakage Invariant: hides score, pass state, and breakdown while window is open', async () => {
     const attempt = await prisma.examAttempt.create({
       data: {
         examId: windowExam.id,
@@ -254,14 +254,14 @@ describe('Phase 3: Student Results & Score Breakdown Suite', () => {
 
     assert.equal(results.resultsReleased, false)
     assert.equal(results.questions, null)
-    assert.ok(results.releaseNotice.includes('closes'))
-    assert.equal(results.attempt.score, 5)
-    assert.equal(results.attempt.totalMarks, 5)
+    assert.ok(results.releaseAt)
+    assert.equal(results.attempt.score, undefined)
+    assert.equal(results.attempt.totalMarks, undefined)
 
     await prisma.examAttempt.delete({ where: { id: attempt.id } })
   })
 
-  it('5. getStudentExamResult finds student attempt by examId', async () => {
+  it('5. getStudentExamResult finds student attempt by examId once window closes', async () => {
     const attempt = await prisma.examAttempt.create({
       data: {
         examId: immediateExam.id,

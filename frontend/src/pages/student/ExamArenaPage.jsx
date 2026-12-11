@@ -31,6 +31,8 @@ export default function ExamArenaPage() {
   const [loading, setLoading] = useState(true)
   const [initError, setInitError] = useState(null)
   const [isSubmitted, setIsSubmitted] = useState(false)
+  const [releaseInfo, setReleaseInfo] = useState({ releaseAt: null, resultsReleased: false })
+  const [releaseCountdownSec, setReleaseCountdownSec] = useState(null)
   const [exitCountdown, setExitCountdown] = useState(5)
   const [isAutoExitCancelled, setIsAutoExitCancelled] = useState(false)
   const [violationCount, setViolationCount] = useState(0)
@@ -90,14 +92,20 @@ export default function ExamArenaPage() {
     const idempotencyKey = getStableIdempotencyKey()
     try {
       if (flushDirtyAnswers) await flushDirtyAnswers()
+      let submitData = null
       if (attempt?.id) {
-        await apiClient.post(
+        const res = await apiClient.post(
           `/attempts/${attempt.id}/submit`,
           { idempotencyKey },
           { headers: { 'Idempotency-Key': idempotencyKey } }
         )
+        submitData = res.data
       }
       if (document.fullscreenElement) await document.exitFullscreen().catch(() => {})
+      const releaseAt = submitData?.resultsReleaseAt || exam?.endTime || null
+      const serverNowMs = submitData?.serverTime ? new Date(submitData.serverTime).getTime() : (Date.now() + serverOffsetMs)
+      const released = Boolean(submitData?.resultsReleased) || (releaseAt ? serverNowMs >= new Date(releaseAt).getTime() : false)
+      setReleaseInfo({ releaseAt, resultsReleased: released })
       setIsSubmitted(true)
     } catch (err) {
       if (err.response?.data?.code === 'ATTEMPT_TERMINATED') return handleTerminationExit()
@@ -107,7 +115,7 @@ export default function ExamArenaPage() {
       setSubmitting(false)
       setIsTimeUpSubmitting(false)
     }
-  }, [submitting, flushDirtyAnswers, attempt?.id, getStableIdempotencyKey, handleTerminationExit])
+  }, [submitting, flushDirtyAnswers, attempt?.id, exam?.endTime, serverOffsetMs, getStableIdempotencyKey, handleTerminationExit])
 
   const { formatTime } = useExamTimer({
     expiresAt: attempt?.expiresAt,
@@ -319,26 +327,70 @@ export default function ExamArenaPage() {
     return () => clearTimeout(timer)
   }, [isSubmitted, isAutoExitCancelled, exitCountdown, exam, sebStatus, navigate])
 
+  useEffect(() => {
+    if (!isSubmitted) return
+    const targetIso = releaseInfo.releaseAt || exam?.endTime
+    if (!targetIso) return
+    const updateRemaining = () => {
+      const serverNow = Date.now() + serverOffsetMs
+      const rem = Math.max(0, Math.ceil((new Date(targetIso).getTime() - serverNow) / 1000))
+      setReleaseCountdownSec(rem)
+      if (rem === 0) {
+        setReleaseInfo((prev) => (prev.resultsReleased ? prev : { ...prev, resultsReleased: true }))
+      }
+    }
+    updateRemaining()
+    const timer = setInterval(updateRemaining, 1000)
+    return () => clearInterval(timer)
+  }, [isSubmitted, releaseInfo.releaseAt, exam?.endTime, serverOffsetMs])
+
   if (isSubmitted) {
     const fallbackQuit = typeof window !== 'undefined' ? `${window.location.origin}/seb/done` : '/seb/done'
     const sebQuitUrl = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_SEB_QUIT_URL) || fallbackQuit
     const isSeb = Boolean(exam?.proctoringConfig?.sebRequired && (sebStatus?.verified || (typeof window !== 'undefined' && window.navigator?.userAgent?.includes('SEB'))))
+    const releaseAtIso = releaseInfo.releaseAt || exam?.endTime
+    const formattedReleaseAt = releaseAtIso
+      ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZoneName: 'short' }).format(new Date(releaseAtIso))
+      : null
+    const formatReleaseCountdown = (sec) => {
+      if (sec === null || sec === undefined) return ''
+      const h = Math.floor(sec / 3600)
+      const m = Math.floor((sec % 3600) / 60)
+      const s = sec % 60
+      return h > 0
+        ? `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+        : `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+    }
 
     return (
       <ExamArenaShell className="items-center justify-center p-6 bg-[#fbfcfd] font-sans">
-        <div className="w-full max-w-md bg-white rounded-[16px] p-8 text-center shadow-md space-y-4">
+        <div className="w-full max-w-md bg-white rounded-[16px] p-8 text-center shadow-[0_4px_20px_rgba(40,37,59,0.04)] space-y-4">
           <div className="w-16 h-16 bg-[#edecfb] text-[#5266eb] rounded-full mx-auto flex items-center justify-center">
             <CheckCircle2 className="w-8 h-8" />
           </div>
           <h2 className="text-xl font-[480] text-[#28253b]">Examination Submitted</h2>
           <p className="text-xs text-[#554e7b] font-[360] leading-relaxed">
-            Your responses have been successfully recorded and finalized on the server.
+            {formattedReleaseAt
+              ? `Submitted successfully. Results will be available after ${formattedReleaseAt}.`
+              : 'Submitted successfully. Results will be available after the examination window ends.'}
           </p>
+
+          {!releaseInfo.resultsReleased && releaseCountdownSec !== null && releaseCountdownSec > 0 && (
+            <div
+              data-testid="results-release-countdown"
+              className="p-3 bg-[#edecfb] rounded-xl text-xs text-[#28253b] font-[420] flex items-center justify-between gap-2"
+            >
+              <span className="flex items-center gap-1.5 text-[#554e7b]">
+                <Lock className="w-3.5 h-3.5 text-[#5266eb]" /> Results unlock in
+              </span>
+              <span className="font-mono font-[480] text-[#5266eb]">{formatReleaseCountdown(releaseCountdownSec)}</span>
+            </div>
+          )}
 
           {!isAutoExitCancelled && exitCountdown > 0 ? (
             <div
               data-testid="auto-exit-banner"
-              className="p-3 bg-[#fbfbff] border border-[#e9eaf2] rounded-xl text-xs text-[#554e7b] font-[420] flex items-center justify-center gap-2"
+              className="p-3 bg-[#fbfbff] rounded-xl text-xs text-[#554e7b] font-[420] flex items-center justify-center gap-2"
             >
               <span className="w-2 h-2 rounded-full bg-[#5266eb] animate-ping" />
               <span>
@@ -386,7 +438,7 @@ export default function ExamArenaPage() {
                 Cancel auto-exit
               </Button>
             )}
-            {!isSeb && (
+            {!isSeb && releaseInfo.resultsReleased && (
               <Button
                 type="button"
                 variant="secondary"

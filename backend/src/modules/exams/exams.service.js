@@ -173,8 +173,8 @@ class ExamService {
       throw notFoundErr
     }
     const serverNow = new Date()
-    const examEnded = exam.endTime && serverNow > new Date(exam.endTime)
-    const includeCorrect = !isStudent || (exam.status === 'EVALUATED' && examEnded)
+    const examEnded = Boolean(exam.endTime && serverNow >= new Date(exam.endTime))
+    const includeCorrect = !isStudent || examEnded
     const questions = await examsSql.getQuestionsByExamId(id, includeCorrect)
 
     const questionCount = questions ? questions.length : 0

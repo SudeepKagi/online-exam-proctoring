@@ -86,7 +86,7 @@ test.describe('PHASE 6: Strict Backend + Frontend State Machine & Lifecycle Edge
       const banner = faculty.page.getByText('EXAM LIVE')
       await expect(banner).toBeVisible({ timeout: 10000 })
       // Verify "+ Add MCQ" is hidden or absent
-      const addMcqBtn = faculty.page.locator('button:has-text("+ Add MCQ")')
+      const addMcqBtn = faculty.page.locator('button:has-text("Add MCQ")')
       await expect(addMcqBtn).not.toBeVisible()
     } finally {
       await faculty.close()
@@ -147,7 +147,7 @@ test.describe('PHASE 6: Strict Backend + Frontend State Machine & Lifecycle Edge
       await faculty.page.waitForLoadState('networkidle')
       const endedBanner = faculty.page.getByText('EXAM ENDED')
       await expect(endedBanner).toBeVisible({ timeout: 10000 })
-      const addMcqBtn = faculty.page.locator('button:has-text("+ Add MCQ")')
+      const addMcqBtn = faculty.page.locator('button:has-text("Add MCQ")')
       await expect(addMcqBtn).not.toBeVisible()
     } finally {
       await faculty.close()

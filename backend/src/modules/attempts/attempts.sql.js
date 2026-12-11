@@ -108,7 +108,7 @@ async function getAttemptAnswers(attemptId) {
   })
 }
 
-async function submitAndGradeAttempt(attemptId) {
+async function submitAndGradeAttempt(attemptId, { targetStatus = 'SUBMITTED', submittedAt = new Date() } = {}) {
   const attempt = await prisma.examAttempt.findUnique({
     where: { id: attemptId },
     include: {
@@ -175,8 +175,8 @@ async function submitAndGradeAttempt(attemptId) {
   return prisma.examAttempt.update({
     where: { id: attemptId },
     data: {
-      status: 'SUBMITTED',
-      submittedAt: new Date(),
+      status: targetStatus,
+      submittedAt,
       score: totalScore
     }
   })
