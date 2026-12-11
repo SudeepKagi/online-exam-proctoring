@@ -6,7 +6,7 @@ const { prisma } = require('../../infra/postgres/client')
 const router = express.Router()
 
 // Admin dashboard summary stats
-router.get('/admin/dashboard', authenticateToken, async (req, res, next) => {
+router.get('/admin/dashboard', authenticateToken, requireRole('ADMIN'), async (req, res, next) => {
   try {
     const [facultyCount, studentCount, examCount, flagCount, pendingStudents, pendingFaculty] = await Promise.all([
       prisma.user.count({ where: { role: 'FACULTY' } }).catch(() => 0),
@@ -28,10 +28,10 @@ router.get('/admin/dashboard', authenticateToken, async (req, res, next) => {
 })
 
 // Departments stub (for onboarding and faculty creation)
-router.get('/admin/departments', authenticateToken, (req, res) => {
+router.get('/admin/departments', authenticateToken, requireRole('ADMIN', 'FACULTY'), (req, res) => {
   res.json({ departments: [{ code: 'CSE', name: 'Computer Science and Engineering' }] })
 })
-router.post('/admin/departments', authenticateToken, (req, res) => {
+router.post('/admin/departments', authenticateToken, requireRole('ADMIN'), (req, res) => {
   res.status(201).json({ department: { code: req.body.code || 'CSE', name: req.body.name || 'Computer Science' } })
 })
 
@@ -46,30 +46,30 @@ router.delete('/admin/users/:userId/evidence', authenticateToken, requireRole('A
 router.delete('/admin/users/:id/evidence', authenticateToken, requireRole('ADMIN'), usersController.deleteUserEvidence)
 
 // Admin Student Management
-router.get('/admin/students', authenticateToken, usersController.listStudents)
-router.get('/admin/students/pending', authenticateToken, usersController.listPendingApprovals)
-router.post('/admin/students', authenticateToken, usersController.createStudent)
-router.patch('/admin/students/:id/approve', authenticateToken, usersController.approveUser)
-router.patch('/admin/students/:id/reject', authenticateToken, usersController.rejectUser)
-router.patch('/admin/students/:id/suspend', authenticateToken, usersController.suspendUser)
-router.patch('/admin/students/:id/unsuspend', authenticateToken, usersController.unsuspendUser)
+router.get('/admin/students', authenticateToken, requireRole('ADMIN'), usersController.listStudents)
+router.get('/admin/students/pending', authenticateToken, requireRole('ADMIN'), usersController.listPendingApprovals)
+router.post('/admin/students', authenticateToken, requireRole('ADMIN'), usersController.createStudent)
+router.patch('/admin/students/:id/approve', authenticateToken, requireRole('ADMIN'), usersController.approveUser)
+router.patch('/admin/students/:id/reject', authenticateToken, requireRole('ADMIN'), usersController.rejectUser)
+router.patch('/admin/students/:id/suspend', authenticateToken, requireRole('ADMIN'), usersController.suspendUser)
+router.patch('/admin/students/:id/unsuspend', authenticateToken, requireRole('ADMIN'), usersController.unsuspendUser)
 
 // Admin Faculty Management
-router.get('/admin/faculty', authenticateToken, usersController.listFaculty)
-router.get('/admin/faculty/pending', authenticateToken, usersController.listPendingApprovals)
-router.post('/admin/faculty', authenticateToken, usersController.createFaculty)
-router.patch('/admin/faculty/:id/approve', authenticateToken, usersController.approveUser)
-router.patch('/admin/faculty/:id/reject', authenticateToken, usersController.rejectUser)
-router.patch('/admin/faculty/:id/suspend', authenticateToken, usersController.suspendUser)
-router.patch('/admin/faculty/:id/unsuspend', authenticateToken, usersController.unsuspendUser)
+router.get('/admin/faculty', authenticateToken, requireRole('ADMIN'), usersController.listFaculty)
+router.get('/admin/faculty/pending', authenticateToken, requireRole('ADMIN'), usersController.listPendingApprovals)
+router.post('/admin/faculty', authenticateToken, requireRole('ADMIN'), usersController.createFaculty)
+router.patch('/admin/faculty/:id/approve', authenticateToken, requireRole('ADMIN'), usersController.approveUser)
+router.patch('/admin/faculty/:id/reject', authenticateToken, requireRole('ADMIN'), usersController.rejectUser)
+router.patch('/admin/faculty/:id/suspend', authenticateToken, requireRole('ADMIN'), usersController.suspendUser)
+router.patch('/admin/faculty/:id/unsuspend', authenticateToken, requireRole('ADMIN'), usersController.unsuspendUser)
 
 // Admin Bulk Upload
-router.post('/admin/bulk-upload/parse', authenticateToken, usersController.uploadMiddleware, usersController.bulkParse)
-router.post('/admin/bulk-upload/confirm', authenticateToken, usersController.bulkConfirm)
+router.post('/admin/bulk-upload/parse', authenticateToken, requireRole('ADMIN'), usersController.uploadMiddleware, usersController.bulkParse)
+router.post('/admin/bulk-upload/confirm', authenticateToken, requireRole('ADMIN'), usersController.bulkConfirm)
 
 // Cohort preview count
-router.get('/students/count', authenticateToken, usersController.getStudentsCount)
-router.get('/users/students/count', authenticateToken, usersController.getStudentsCount)
+router.get('/students/count', authenticateToken, requireRole('ADMIN', 'FACULTY'), usersController.getStudentsCount)
+router.get('/users/students/count', authenticateToken, requireRole('ADMIN', 'FACULTY'), usersController.getStudentsCount)
 
 // Standard User Endpoints
 router.get('/', authenticateToken, requireRole('ADMIN', 'FACULTY'), usersController.listUsers)

@@ -160,9 +160,12 @@ const uploadQuestionsMiddleware = upload.single('file')
 async function uploadQuestionsExcel(req, res, next) {
   try {
     if (!req.file || !req.file.buffer) {
-      return res.status(400).json({ error: { message: 'Questions Excel file (.xlsx) is required' } })
+      return res.status(400).json({ code: 'VALIDATION_ERROR', message: 'Questions Excel file (.xlsx) is required', error: { message: 'Questions Excel file (.xlsx) is required' } })
     }
     const questions = await examService.parseQuestionsExcel(req.file.buffer)
+    if (!Array.isArray(questions) || questions.length === 0) {
+      return res.status(400).json({ code: 'EMPTY_WORKBOOK', message: 'No valid questions found in the uploaded Excel file.', error: { message: 'No valid questions found in the uploaded Excel file.' } })
+    }
     const created = await examService.bulkAddQuestions(req.params.id, questions)
     return res.status(201).json({ status: 'success', count: created.length, questions: created })
   } catch (err) {

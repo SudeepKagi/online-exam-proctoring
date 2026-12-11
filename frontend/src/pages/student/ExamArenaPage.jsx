@@ -616,7 +616,7 @@ export default function ExamArenaPage() {
       )}
 
       {/* Mobile Floating Question Palette Trigger Button */}
-      <div className="lg:hidden fixed bottom-4 right-4 z-30">
+      <div className="lg:hidden fixed bottom-20 right-4 z-30">
         <Button
           type="button"
           variant="secondary"

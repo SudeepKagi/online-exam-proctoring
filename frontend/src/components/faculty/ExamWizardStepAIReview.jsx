@@ -323,32 +323,34 @@ export default function ExamWizardStepAIReview({
           </div>
         )}
 
-        {/* Source Coverage Strip */}
-        <div className="p-3 bg-white rounded-[12px] border border-[#e9eaf2] flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2">
-            <BookOpen className="w-4 h-4 text-[#5266eb] shrink-0" />
-            <span className="font-[420] text-[#28253b]">Source Coverage:</span>
-            <span className="text-[#554e7b] font-[360]">
-              {coveredPages.length} of {totalPages} pages cited ({coveragePercent}% covered)
-            </span>
+        {/* Source Coverage Strip — only shown when grounded in a multi-page source PDF */}
+        {(Number(sourceCoverage.totalPages) > 0 || questions.some(q => Boolean(q.sourcePage))) && (
+          <div className="p-3 bg-white rounded-[12px] border border-[#e9eaf2] flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2">
+              <BookOpen className="w-4 h-4 text-[#5266eb] shrink-0" />
+              <span className="font-[420] text-[#28253b]">Source Coverage:</span>
+              <span className="text-[#554e7b] font-[360]">
+                {coveredPages.length} of {totalPages} pages cited ({coveragePercent}% covered)
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              {Array.from({ length: totalPages }, (_, i) => i + 1).map(pNum => {
+                const hasQ = coveredPages.includes(pNum)
+                return (
+                  <span
+                    key={pNum}
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-mono ${hasQ
+                      ? 'bg-[#edecfb] text-[#5266eb] font-[500]'
+                      : 'bg-[#fbfbff] text-[#70707d] border border-[#e9eaf2]'
+                      }`}
+                  >
+                    P{pNum} {hasQ ? '✓' : ''}
+                  </span>
+                )
+              })}
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-1">
-            {Array.from({ length: totalPages }, (_, i) => i + 1).map(pNum => {
-              const hasQ = coveredPages.includes(pNum)
-              return (
-                <span
-                  key={pNum}
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-mono ${hasQ
-                    ? 'bg-[#edecfb] text-[#5266eb] font-[500]'
-                    : 'bg-[#fbfbff] text-[#70707d] border border-[#e9eaf2]'
-                    }`}
-                >
-                  P{pNum} {hasQ ? '✓' : ''}
-                </span>
-              )
-            })}
-          </div>
-        </div>
+        )}
       </div>
 
       {/* Filter Tabs & Set-Level Actions Bar */}
