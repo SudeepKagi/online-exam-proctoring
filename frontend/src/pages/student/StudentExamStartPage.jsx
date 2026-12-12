@@ -196,8 +196,10 @@ export default function StudentExamStartPage() {
 
   // Calculate synchronized server time and countdown
   const serverNow = currentTime + serverTimeOffset
-  const examStartMs = exam?.startTime ? new Date(exam.startTime).getTime() : 0
-  const examEndMs = exam?.endTime ? new Date(exam.endTime).getTime() : Infinity
+  const rawStartMs = exam?.startTime ? new Date(exam.startTime).getTime() : 0
+  const rawEndMs = exam?.endTime ? new Date(exam.endTime).getTime() : Infinity
+  const examStartMs = Number.isNaN(rawStartMs) ? 0 : rawStartMs
+  const examEndMs = Number.isNaN(rawEndMs) ? Infinity : rawEndMs
 
   const isExamNotOpen = examStartMs > 0 && serverNow < examStartMs
   const isExamEnded = examEndMs > 0 && serverNow > examEndMs
@@ -782,7 +784,7 @@ export default function StudentExamStartPage() {
                       </div>
 
                       {/* Device selector if multiple */}
-                      {devices.length > 1 && (
+                      {Array.isArray(devices) && devices.length > 1 && (
                         <div className="flex items-center justify-center gap-2 pt-0.5">
                           <span className="text-[11px] font-[420] text-[#554e7b]">Camera:</span>
                           <select

@@ -29,6 +29,16 @@ export default class ErrorBoundary extends React.Component {
       error,
       errorInfo
     )
+    const msg = String(error?.message || '')
+    if (/dynamically imported module|ChunkLoadError|Loading chunk/i.test(msg) && typeof window !== 'undefined') {
+      try {
+        if (!sessionStorage.getItem('proctornet_chunk_reload')) {
+          sessionStorage.setItem('proctornet_chunk_reload', '1')
+          window.location.reload()
+          return
+        }
+      } catch (_) {}
+    }
     this.setState({ errorInfo })
   }
 
@@ -55,7 +65,12 @@ export default class ErrorBoundary extends React.Component {
   }
 
   handleGoDashboard = () => {
-    window.location.href = '/'
+    const path = typeof window !== 'undefined' ? window.location.pathname : '/'
+    if (path.startsWith('/student')) window.location.href = '/student/dashboard'
+    else if (path.startsWith('/faculty')) window.location.href = '/faculty/exams'
+    else if (path.startsWith('/invigilator')) window.location.href = '/invigilator/console'
+    else if (path.startsWith('/admin')) window.location.href = '/admin/dashboard'
+    else window.location.href = '/'
   }
 
   render() {

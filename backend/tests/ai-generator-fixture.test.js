@@ -122,13 +122,14 @@ describe('AI Generator Fixture & Validation Suite', () => {
 
   it('7. CANDIDATE_GEMINI_MODELS includes modern flash models and excludes deprecated models', () => {
     assert.ok(Array.isArray(CANDIDATE_GEMINI_MODELS))
+    assert.equal(CANDIDATE_GEMINI_MODELS[0], 'gemini-3.5-flash-lite')
     assert.ok(CANDIDATE_GEMINI_MODELS.includes('gemini-3.5-flash'))
     assert.ok(CANDIDATE_GEMINI_MODELS.includes('gemini-3.8-flash'))
     assert.ok(!CANDIDATE_GEMINI_MODELS.includes('gemini-1.5-flash'))
     assert.ok(!CANDIDATE_GEMINI_MODELS.includes('gemini-2.5-flash'))
   })
 
-  it('8. getAiProviderInfo resolves default model to gemini-3.5-flash', () => {
+  it('8. getAiProviderInfo resolves default model to gemini-3.5-flash-lite', () => {
     const prevKey = process.env.GEMINI_API_KEY
     const prevModel = process.env.GEMINI_MODEL
     try {
@@ -136,7 +137,7 @@ describe('AI Generator Fixture & Validation Suite', () => {
       delete process.env.GEMINI_MODEL
       const info = getAiProviderInfo()
       assert.equal(info.provider, 'gemini')
-      assert.equal(info.model, 'gemini-3.5-flash')
+      assert.equal(info.model, 'gemini-3.5-flash-lite')
     } finally {
       if (prevKey !== undefined) process.env.GEMINI_API_KEY = prevKey
       else delete process.env.GEMINI_API_KEY

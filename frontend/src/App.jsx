@@ -5,30 +5,54 @@ import ErrorBoundary from '@/components/common/ErrorBoundary'
 import { api } from '@/lib/apiClient'
 import { verifySebSession, isSebBrowser } from '@/lib/sebClient'
 
-const LandingPage = lazy(() => import('@/pages/LandingPage'))
-const LoginPage = lazy(() => import('@/pages/auth/LoginPage'))
-const ForgotPasswordPage = lazy(() => import('@/pages/auth/ForgotPasswordPage'))
-const OnboardingPage = lazy(() => import('@/pages/auth/OnboardingPage'))
-const PendingApprovalPage = lazy(() => import('@/pages/auth/PendingApprovalPage'))
-const SettingsPage = lazy(() => import('@/pages/common/SettingsPage'))
-const AdminDashboardPage = lazy(() => import('@/pages/admin/AdminDashboardPage'))
-const AdminUsersPage = lazy(() => import('@/pages/admin/AdminUsersPage'))
-const AdminExamsPage = lazy(() => import('@/pages/admin/AdminExamsPage'))
-const AdminSebConfigPage = lazy(() => import('@/pages/admin/AdminSebConfigPage'))
-const FacultyExamsPage = lazy(() => import('@/pages/faculty/FacultyExamsPage'))
-const ExamManagePage = lazy(() => import('@/pages/faculty/ExamManagePage'))
-const LiveConsolePage = lazy(() => import('@/pages/invigilator/LiveConsolePage')) // terms-ok: internal import
-const StudentDashboardPage = lazy(() => import('@/pages/student/StudentDashboardPage'))
-const StudentExamStartPage = lazy(() => import('@/pages/student/StudentExamStartPage'))
-const StudentSebCheckPage = lazy(() => import('@/pages/student/StudentSebCheckPage'))
-const PreExamCheckPage = lazy(() => import('@/pages/student/PreExamCheckPage'))
-const SebRequiredPage = lazy(() => import('@/pages/student/SebRequiredPage'))
-const SebHandoffPage = lazy(() => import('@/pages/student/SebHandoffPage'))
-const SebDiagnosticsPage = lazy(() => import('@/pages/public/SebDiagnosticsPage'))
-const ExamArenaPage = lazy(() => import('@/pages/student/ExamArenaPage'))
-const StudentResultsPage = lazy(() => import('@/pages/student/StudentResultsPage'))
-const PrivacyPage = lazy(() => import('@/pages/common/PrivacyPage'))
-const NotFoundPage = lazy(() => import('@/pages/common/NotFoundPage'))
+function lazyWithRetry(importer) {
+  return lazy(async () => {
+    const key = 'proctornet_chunk_reload'
+    try {
+      const mod = await importer()
+      try { sessionStorage.removeItem(key) } catch (_) {}
+      return mod
+    } catch (err) {
+      const msg = String(err?.message || '')
+      const isChunkErr = /dynamically imported module|ChunkLoadError|Loading chunk/i.test(msg)
+      if (isChunkErr && typeof window !== 'undefined') {
+        try {
+          if (!sessionStorage.getItem(key)) {
+            sessionStorage.setItem(key, '1')
+            window.location.reload()
+            return new Promise(() => {})
+          }
+        } catch (_) {}
+      }
+      throw err
+    }
+  })
+}
+
+const LandingPage = lazyWithRetry(() => import('@/pages/LandingPage'))
+const LoginPage = lazyWithRetry(() => import('@/pages/auth/LoginPage'))
+const ForgotPasswordPage = lazyWithRetry(() => import('@/pages/auth/ForgotPasswordPage'))
+const OnboardingPage = lazyWithRetry(() => import('@/pages/auth/OnboardingPage'))
+const PendingApprovalPage = lazyWithRetry(() => import('@/pages/auth/PendingApprovalPage'))
+const SettingsPage = lazyWithRetry(() => import('@/pages/common/SettingsPage'))
+const AdminDashboardPage = lazyWithRetry(() => import('@/pages/admin/AdminDashboardPage'))
+const AdminUsersPage = lazyWithRetry(() => import('@/pages/admin/AdminUsersPage'))
+const AdminExamsPage = lazyWithRetry(() => import('@/pages/admin/AdminExamsPage'))
+const AdminSebConfigPage = lazyWithRetry(() => import('@/pages/admin/AdminSebConfigPage'))
+const FacultyExamsPage = lazyWithRetry(() => import('@/pages/faculty/FacultyExamsPage'))
+const ExamManagePage = lazyWithRetry(() => import('@/pages/faculty/ExamManagePage'))
+const LiveConsolePage = lazyWithRetry(() => import('@/pages/invigilator/LiveConsolePage')) // terms-ok: internal import
+const StudentDashboardPage = lazyWithRetry(() => import('@/pages/student/StudentDashboardPage'))
+const StudentExamStartPage = lazyWithRetry(() => import('@/pages/student/StudentExamStartPage'))
+const StudentSebCheckPage = lazyWithRetry(() => import('@/pages/student/StudentSebCheckPage'))
+const PreExamCheckPage = lazyWithRetry(() => import('@/pages/student/PreExamCheckPage'))
+const SebRequiredPage = lazyWithRetry(() => import('@/pages/student/SebRequiredPage'))
+const SebHandoffPage = lazyWithRetry(() => import('@/pages/student/SebHandoffPage'))
+const SebDiagnosticsPage = lazyWithRetry(() => import('@/pages/public/SebDiagnosticsPage'))
+const ExamArenaPage = lazyWithRetry(() => import('@/pages/student/ExamArenaPage'))
+const StudentResultsPage = lazyWithRetry(() => import('@/pages/student/StudentResultsPage'))
+const PrivacyPage = lazyWithRetry(() => import('@/pages/common/PrivacyPage'))
+const NotFoundPage = lazyWithRetry(() => import('@/pages/common/NotFoundPage'))
 
 function ProtectedRoute({ children, allowedRoles }) {
   const { user, loading } = useAuth()

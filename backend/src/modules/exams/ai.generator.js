@@ -17,6 +17,15 @@ const AI_MIN_SUBSTANTIVE_WORDS = parseInt(process.env.AI_MIN_SUBSTANTIVE_WORDS, 
 // Provider Detection & Availability Probe
 // ---------------------------------------------------------------------------
 
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite'
+const CANDIDATE_GEMINI_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite-preview',
+  'gemini-3.5-flash',
+  'gemini-3.8-flash',
+  'gemini-flash-latest'
+]
+
 function getAiProviderInfo() {
   const isProd = process.env.NODE_ENV === 'production' || config.isProd
   const hasGemini = Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim())
@@ -26,7 +35,7 @@ function getAiProviderInfo() {
   let model = 'none'
   if (hasGemini) {
     provider = 'gemini'
-    model = process.env.GEMINI_MODEL || 'gemini-3.5-flash'
+    model = process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL
   } else if (hasOpenAI) {
     provider = 'openai'
     model = process.env.OPENAI_MODEL || 'gpt-4o-mini'
@@ -69,7 +78,7 @@ async function probeAiAvailability({ timeoutMs = 4000 } = {}) {
     ok: true,
     status: 'CONFIGURED',
     provider: geminiKey ? 'gemini' : 'openai',
-    model: geminiKey ? (process.env.GEMINI_MODEL || 'gemini-3.5-flash') : (process.env.OPENAI_MODEL || 'gpt-4o-mini')
+    model: geminiKey ? (process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL) : (process.env.OPENAI_MODEL || 'gpt-4o-mini')
   }
 }
 
@@ -178,8 +187,12 @@ function estimateSupportedQuestions(sourceText = '') {
   const words = clean.split(/\s+/).filter(w => w.length > 2)
   const wordCount = words.length
 
-  let supportedCount = Math.max(3, Math.min(AI_MAX_QUESTIONS_PER_RUN, Math.floor(wordCount / 28)))
-  if (wordCount < 60) supportedCount = Math.min(3, Math.max(1, Math.floor(wordCount / 20)))
+  let supportedCount
+  if (wordCount < 25) {
+    supportedCount = Math.min(3, Math.max(1, Math.floor(wordCount / 8)))
+  } else {
+    supportedCount = Math.min(AI_MAX_QUESTIONS_PER_RUN, Math.max(5, Math.floor(wordCount / 8)))
+  }
 
   return {
     wordCount,
@@ -237,14 +250,14 @@ function verifyVerbatimCitation(question, pages = [], rawCombinedSource = '') {
     }
   }
 
-  // Fuzzy token overlap fallback (at least 85% of excerpt words appear in sequence)
+  // Fuzzy token overlap fallback (at least 70% of excerpt words appear in source)
   let fuzzyMatch = false
   if (!isSubstring && cleanSource.length > 0) {
     let matchedWords = 0
     for (const w of excerptWords) {
       if (cleanSource.includes(w)) matchedWords++
     }
-    if ((matchedWords / excerptWords.length) >= 0.85) {
+    if ((matchedWords / excerptWords.length) >= 0.70) {
       fuzzyMatch = true
     }
   }
@@ -650,8 +663,6 @@ function stripJsonMarkdown(raw) {
   return cleaned
 }
 
-const CANDIDATE_GEMINI_MODELS = ['gemini-3.5-flash', 'gemini-3.8-flash', 'gemini-flash-latest']
-
 function mapProviderError(err) {
   if (!err) {
     const e = new Error('AI question generation failed. Please try again or add questions manually.')
@@ -691,8 +702,12 @@ function mapProviderError(err) {
   return e
 }
 
-async function callGemini(apiKey, prompt, { signal } = {}) {
-  const preferredModel = process.env.GEMINI_MODEL || 'gemini-3.5-flash'
+function supportsThinkingZero(model) {
+  return model && !String(model).startsWith('gemini-3.5-flash-lite') && !String(model).startsWith('gemini-3.8-flash')
+}
+
+async function callGemini(apiKey, prompt, { signal, onModelUsed } = {}) {
+  const preferredModel = process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL
   const modelsToTry = [preferredModel, ...CANDIDATE_GEMINI_MODELS.filter(m => m !== preferredModel)]
 
   let lastErr = null
@@ -702,32 +717,46 @@ async function callGemini(apiKey, prompt, { signal } = {}) {
       abortErr.name = 'AbortError'
       throw abortErr
     }
-    try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`
-      const res = await axios.post(url, {
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.25, maxOutputTokens: 6000, responseMimeType: 'application/json' }
-      }, { timeout: 35000, signal })
+    let attemptWithThinkingOff = supportsThinkingZero(model)
+    for (let cfgPass = 0; cfgPass < 2; cfgPass++) {
+      try {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`
+        const generationConfig = {
+          temperature: 0.25,
+          maxOutputTokens: 8192,
+          responseMimeType: 'application/json',
+          ...(attemptWithThinkingOff ? { thinkingConfig: { thinkingBudget: 0 } } : {})
+        }
+        const res = await axios.post(url, {
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig
+        }, { timeout: 45000, signal })
 
-      const rawText = res.data?.candidates?.[0]?.content?.parts?.[0]?.text
-      if (!rawText) continue
-      const cleaned = stripJsonMarkdown(rawText)
-      return JSON.parse(cleaned)
-    } catch (err) {
-      lastErr = err
-      if (err.name === 'CanceledError' || err.name === 'AbortError' || err.code === 'ERR_CANCELED') {
+        const rawText = res.data?.candidates?.[0]?.content?.parts?.[0]?.text
+        if (!rawText) break
+        const cleaned = stripJsonMarkdown(rawText)
+        onModelUsed?.(model)
+        return JSON.parse(cleaned)
+      } catch (err) {
+        lastErr = err
+        if (err.name === 'CanceledError' || err.name === 'AbortError' || err.code === 'ERR_CANCELED') {
+          throw err
+        }
+        const status = err.response?.status
+        if (err instanceof SyntaxError) {
+          logger.warn({ model }, 'Gemini returned non-JSON text; escalating for JSON repair')
+          throw err
+        }
+        if (status === 400 && attemptWithThinkingOff && cfgPass === 0) {
+          attemptWithThinkingOff = false
+          continue
+        }
+        if ([404, 503, 429].includes(status)) {
+          logger.warn({ model, status }, 'Gemini model unavailable or under high demand, trying next candidate model')
+          break
+        }
         throw err
       }
-      const status = err.response?.status
-      if (err instanceof SyntaxError) {
-        logger.warn({ model }, 'Gemini returned non-JSON text; escalating for JSON repair')
-        throw err
-      }
-      if ([404, 503, 429].includes(status)) {
-        logger.warn({ model, status }, 'Gemini model unavailable or under high demand, trying next candidate model')
-        continue
-      }
-      throw err
     }
   }
   throw lastErr || new Error('All Gemini candidate models failed')
@@ -797,8 +826,8 @@ async function generateExamQuestions({
 
   const hasSourceMaterial = (Array.isArray(pages) && pages.length > 0) || sanitizedText.length >= 40
   const estimation = estimateSupportedQuestions(sanitizedText)
-  const honestCount = hasSourceMaterial
-    ? Math.min(targetCount, Math.max(3, estimation.supportedCount))
+  const honestCount = (hasSourceMaterial && estimation.wordCount < 25)
+    ? Math.min(targetCount, estimation.supportedCount)
     : targetCount
 
   // 3. Page-Aware Chunking (only when grounded source exists; otherwise batch in <=15 slices)
@@ -852,6 +881,8 @@ async function generateExamQuestions({
 
   const executeWithRetry = async (llmFn, promptText, expectedSlice) => {
     let bestPartial = null
+    const accumulated = []
+    const seenAccumStems = new Set()
     let repairContext = ''
 
     for (let attempt = 0; attempt <= 2; attempt++) {
@@ -866,24 +897,33 @@ async function generateExamQuestions({
         const parsed = validateAndRepairExamPayload(rawRes, sanitizedText, avoidDuplicates ? existingQuestions : [])
         const partial = filterValidPartialQuestions(rawRes, expectedSlice)
 
-        if (!bestPartial || partial.questions.length > bestPartial.questions.length) {
-          bestPartial = partial
+        for (const q of partial.questions) {
+          const normStem = String(q.questionText || '').trim().toLowerCase()
+          if (normStem && !seenAccumStems.has(normStem)) {
+            seenAccumStems.add(normStem)
+            accumulated.push(q)
+          }
         }
 
-        if (parsed.valid && partial.questions.length >= expectedSlice && partial.invalidCount === 0) {
-          return {
-            questions: partial.questions,
-            invalidCount: 0,
-            title: parsed.data.title,
-            courseCode: parsed.data.courseCode,
-            subject: parsed.data.subject,
-            description: parsed.data.description
-          }
+        const mergedPartial = {
+          questions: accumulated.slice(0, expectedSlice),
+          invalidCount: partial.invalidCount,
+          title: parsed.data?.title || bestPartial?.title || partial.partialMeta?.title,
+          courseCode: parsed.data?.courseCode || bestPartial?.courseCode || partial.partialMeta?.courseCode,
+          subject: parsed.data?.subject || bestPartial?.subject || partial.partialMeta?.subject,
+          description: parsed.data?.description || bestPartial?.description || partial.partialMeta?.description
+        }
+        if (!bestPartial || mergedPartial.questions.length >= bestPartial.questions.length) {
+          bestPartial = mergedPartial
+        }
+
+        if (accumulated.length >= expectedSlice && (parsed.valid || partial.invalidCount === 0)) {
+          return bestPartial
         }
 
         repairContext = partial.questions.length === 0
           ? `Previous output failed schema validation: ${JSON.stringify(parsed.error?.issues?.slice(0, 3) || parsed.error || 'empty or malformed questions')}.`
-          : `Only ${partial.questions.length} of ${expectedSlice} items passed validation (${partial.invalidCount} had invalid/duplicate options). Return ${expectedSlice} strict 4-option MCQs.`
+          : `Only ${accumulated.length} of ${expectedSlice} items passed validation (${partial.invalidCount} had invalid/duplicate options). Return ${expectedSlice - accumulated.length} additional strict 4-option MCQs.`
       } catch (e) {
         if (e.name === 'CanceledError' || e.name === 'AbortError' || e.code === 'ERR_CANCELED') {
           throw e
@@ -892,8 +932,13 @@ async function generateExamQuestions({
           repairContext = `Previous response was not valid JSON (${e.message}). Return ONLY raw JSON without prose or markdown.`
           continue
         }
+        const status = e.response?.status
+        const isTransient = e.code === 'ECONNABORTED' || e.code === 'ETIMEDOUT' || status === 500 || status === 502 || status === 503 || status === 504
         lastProviderError = e
-        logger.warn({ code: e.response?.status || e.code, attempt }, 'LLM invocation failed')
+        logger.warn({ code: status || e.code, attempt }, 'LLM invocation failed')
+        if (isTransient && attempt < 1) {
+          continue
+        }
         return bestPartial
       }
     }
@@ -911,44 +956,35 @@ async function generateExamQuestions({
     suggestedDuration: 60
   }
   let sourceProvider = 'deterministic-mock'
+  let usedGeminiModel = process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL
 
   const providers = []
-  if (geminiKey) providers.push({ name: 'gemini', fn: (p) => callGemini(geminiKey, p, { signal }) })
+  if (geminiKey) providers.push({ name: 'gemini', fn: (p) => callGemini(geminiKey, p, { signal, onModelUsed: (m) => { usedGeminiModel = m } }) })
   if (openAiKey) providers.push({ name: 'openai', fn: (p) => callOpenAI(openAiKey, p, { signal }) })
 
-  const existingStemsText = existingQuestions.length > 0
-    ? `\nAVOID DUPLICATING THESE EXISTING QUESTIONS:\n${existingQuestions.slice(0, 25).map((q, i) => `${i + 1}. ${String(q.questionText || q).slice(0, 140)}`).join('\n')}`
-    : ''
+  const buildChunkPrompt = (chunkTargetCount, chunkText, chunkPages, avoidList = []) => {
+    const avoidText = avoidList.length > 0
+      ? `\nAVOID DUPLICATING THESE EXISTING QUESTIONS:\n${avoidList.slice(-30).map((q, i) => `${i + 1}. ${String(q.questionText || q).slice(0, 140)}`).join('\n')}`
+      : ''
 
-  for (const prov of providers) {
-    sourceProvider = prov.name
-    const chunksToProcess = chunks.length > 0 ? chunks : [{
-      chunkIndex: 0,
-      pages: [1],
-      text: sanitizedText,
-      targetCount: honestCount
-    }]
-
-    let provQuestions = []
-    for (const chunk of chunksToProcess) {
-      const chunkPrompt = hasSourceMaterial
-        ? `You are an expert university examiner.
-Generate ${chunk.targetCount} multiple-choice questions strictly from this source material slice:
+    if (hasSourceMaterial) {
+      return `You are an expert university examiner.
+Generate ${chunkTargetCount} multiple-choice questions strictly from this source material slice:
 """
-${chunk.text}
+${chunkText}
 """
-Pages included in this slice: ${chunk.pages.join(', ')}
+Pages included in this slice: ${chunkPages.join(', ')}
 Context / Topic: "${topic}"
-Target count for this slice: ${chunk.targetCount}
+Target count for this slice: ${chunkTargetCount} (MUST return exact count ${chunkTargetCount})
 Difficulty setting: "${difficulty}" (If MIXED, distribute according to: ${JSON.stringify(difficultySplit)})
 Question focus: "${focus}"
 Options per question: 4
 Language: ${effectiveLang}
-Provide explanations: ${explanations}${existingStemsText}
+Provide explanations: ${explanations}${avoidText}
 
 CRITICAL CITATION RULES:
-1. Provide exactly 4 distinct choices per question ("correctOptionIndex" 0..3).
-2. Ground every question with "sourcePage" (one of: [${chunk.pages.join(', ')}]) and "supportingExcerpt" (exact verbatim quote >= 15 chars from the source slice).
+1. Provide exactly ${chunkTargetCount} questions, each with 4 distinct choices ("correctOptionIndex" 0..3).
+2. Ground every question with "sourcePage" (one of: [${chunkPages.join(', ')}]) and "supportingExcerpt" (exact verbatim quote >= 15 chars from the source slice).
 3. Do not include answer giveaways or hints in the question stem.
 4. Extract title, courseCode, and description ONLY if clearly stated in this text; otherwise leave them as empty strings.
 
@@ -966,25 +1002,28 @@ Return ONLY valid JSON:
       "correctOptionIndex": 0,
       "difficulty": "MEDIUM",
       "confidence": 0.95,
-      "sourcePage": ${chunk.pages[0] || 1},
+      "sourcePage": ${chunkPages[0] || 1},
       "supportingExcerpt": "Verbatim quote of at least 15 characters from page",
       "topic": "${topic}",
       "explanation": "Why the correct choice is accurate"
     }
   ]
 }`
-        : `You are an expert university examiner.
-Generate exactly ${chunk.targetCount} rigorous, self-contained multiple-choice questions on the topic: "${topic}".
+    }
+
+    return `You are an expert university examiner.
+Generate exactly ${chunkTargetCount} rigorous, self-contained multiple-choice questions on the topic: "${topic}".
 Difficulty setting: "${difficulty}" (If MIXED, distribute according to: ${JSON.stringify(difficultySplit)})
 Question focus: "${focus}"
 Language: ${effectiveLang}
-Provide concise explanations: ${explanations ? 'true' : 'false'}${existingStemsText}
+Provide concise explanations: ${explanations ? 'true' : 'false'}${avoidText}
 
 STRICT RULES:
 1. Return ONLY valid JSON with no markdown, prose, or wrapper text.
-2. Every question MUST have "questionText", EXACTLY 4 distinct plausible options in "options", and EXACTLY 1 valid "correctOptionIndex" (integer 0, 1, 2, or 3).
-3. Ensure diverse subtopics within "${topic}" and do not repeat questions.
-4. Do not leak the answer in the question stem.
+2. MUST return EXACTLY ${chunkTargetCount} questions in the "questions" array.
+3. Every question MUST have "questionText", EXACTLY 4 distinct plausible options in "options", and EXACTLY 1 valid "correctOptionIndex" (integer 0, 1, 2, or 3).
+4. Ensure diverse subtopics within "${topic}" and do not repeat questions.
+5. Do not leak the answer in the question stem.
 
 Return ONLY this JSON structure:
 {
@@ -1004,20 +1043,43 @@ Return ONLY this JSON structure:
     }
   ]
 }`
+  }
 
-      const chunkResult = await executeWithRetry(prov.fn, chunkPrompt, chunk.targetCount)
-      if (chunkResult?.invalidCount) invalidDroppedDuringParse += chunkResult.invalidCount
-      if (chunkResult?.questions?.length > 0) {
-        provQuestions.push(...chunkResult.questions)
-        if (!detectedMetadata.title && chunkResult.title) detectedMetadata.title = chunkResult.title
-        if (!detectedMetadata.courseCode && chunkResult.courseCode) detectedMetadata.courseCode = chunkResult.courseCode
-        if (!detectedMetadata.subject && chunkResult.subject) detectedMetadata.subject = chunkResult.subject
-        if (!detectedMetadata.description && chunkResult.description) detectedMetadata.description = chunkResult.description
+  let winningProvider = null
+  for (const prov of providers) {
+    sourceProvider = prov.name
+    const chunksToProcess = chunks.length > 0 ? chunks : [{
+      chunkIndex: 0,
+      pages: [1],
+      text: sanitizedText,
+      targetCount: honestCount
+    }]
+
+    const provQuestions = []
+    const runChunk = async (chunk) => {
+      const promptText = buildChunkPrompt(chunk.targetCount, chunk.text, chunk.pages, existingQuestions)
+      return executeWithRetry(prov.fn, promptText, chunk.targetCount)
+    }
+
+    // Run chunks with bounded concurrency (max 3 parallel calls) so multi-page PDFs complete quickly
+    for (let i = 0; i < chunksToProcess.length; i += 3) {
+      const slice = chunksToProcess.slice(i, i + 3)
+      const results = await Promise.all(slice.map(runChunk))
+      for (const chunkResult of results) {
+        if (chunkResult?.invalidCount) invalidDroppedDuringParse += chunkResult.invalidCount
+        if (chunkResult?.questions?.length > 0) {
+          provQuestions.push(...chunkResult.questions)
+          if (!detectedMetadata.title && chunkResult.title) detectedMetadata.title = chunkResult.title
+          if (!detectedMetadata.courseCode && chunkResult.courseCode) detectedMetadata.courseCode = chunkResult.courseCode
+          if (!detectedMetadata.subject && chunkResult.subject) detectedMetadata.subject = chunkResult.subject
+          if (!detectedMetadata.description && chunkResult.description) detectedMetadata.description = chunkResult.description
+        }
       }
     }
 
     if (provQuestions.length > 0) {
       rawGeneratedQuestions = provQuestions
+      winningProvider = prov
       break
     }
   }
@@ -1041,38 +1103,71 @@ Return ONLY this JSON structure:
     }
   }
 
-  // 6. Verification & Filtering (Document-Grounded vs Topic-Only)
-  let acceptedQuestions
+  // 6. Verification & Filtering + Deficit Top-Up Loop
   let rejectedCount = invalidDroppedDuringParse
   const rejectionReasons = {}
   if (invalidDroppedDuringParse > 0) {
     rejectionReasons.INVALID_SCHEMA = invalidDroppedDuringParse
   }
 
-  if (hasSourceMaterial) {
-    const verified = verifyAndFilterGroundedQuestions(rawGeneratedQuestions, pages, sanitizedText)
-    acceptedQuestions = verified.acceptedQuestions
-    rejectedCount += verified.rejectedCount
-    Object.assign(rejectionReasons, verified.rejectionReasons)
-  } else {
-    acceptedQuestions = rawGeneratedQuestions
-  }
+  const seenExistingStems = dedupeAgainstExisting ? existingQuestions.map((q) => q.questionText || q) : []
+  const seenRunStems = []
 
-  // Filter out duplicates against existing questions & within batch when dedupeAgainstExisting is requested
-  if (dedupeAgainstExisting) {
-    const seenStems = [...existingQuestions.map((q) => q.questionText || q)]
-    const deduped = []
-    for (const q of acceptedQuestions) {
-      const isDup = seenStems.some((stem) => calculateSimilarity(q.questionText, stem) >= 0.80)
-      if (isDup) {
-        rejectedCount++
-        rejectionReasons.DUPLICATE_QUESTION = (rejectionReasons.DUPLICATE_QUESTION || 0) + 1
-      } else {
-        seenStems.push(q.questionText)
-        deduped.push(q)
+  const filterAndDedupeBatch = (candidates, isTopUp = false) => {
+    let verifiedList = candidates
+    if (hasSourceMaterial) {
+      const verified = verifyAndFilterGroundedQuestions(candidates, pages, sanitizedText)
+      verifiedList = verified.acceptedQuestions
+      if (!isTopUp) {
+        rejectedCount += verified.rejectedCount
+        for (const [k, v] of Object.entries(verified.rejectionReasons)) {
+          rejectionReasons[k] = (rejectionReasons[k] || 0) + v
+        }
       }
     }
-    acceptedQuestions = deduped
+    const uniqueOut = []
+    for (const q of verifiedList) {
+      const isDupExisting = dedupeAgainstExisting && seenExistingStems.some((stem) => calculateSimilarity(q.questionText, stem) >= 0.80)
+      if (isDupExisting) {
+        if (!isTopUp) {
+          rejectedCount++
+          rejectionReasons.DUPLICATE_QUESTION = (rejectionReasons.DUPLICATE_QUESTION || 0) + 1
+        }
+        continue
+      }
+      const isDupRun = Boolean(winningProvider) && (avoidDuplicates || isTopUp) && seenRunStems.some((stem) => calculateSimilarity(q.questionText, stem) >= (isTopUp ? 0.85 : 0.92))
+      if (isDupRun) {
+        if (!isTopUp) {
+          rejectedCount++
+          rejectionReasons.DUPLICATE_QUESTION = (rejectionReasons.DUPLICATE_QUESTION || 0) + 1
+        }
+        continue
+      }
+      seenRunStems.push(q.questionText)
+      uniqueOut.push(q)
+    }
+    return uniqueOut
+  }
+
+  let acceptedQuestions = filterAndDedupeBatch(rawGeneratedQuestions, false)
+
+  // Top-Up Pass: run whenever provider fell short of requested count (or dropped items on multi-question requests >= 4)
+  const needsTopUp = winningProvider && !signal?.aborted && acceptedQuestions.length < honestCount &&
+    (rawGeneratedQuestions.length < honestCount || honestCount >= 4)
+  if (needsTopUp) {
+    const allPagesNums = (pages || []).filter(p => p.isReadable).map(p => p.pageNumber)
+    const fallbackPages = allPagesNums.length > 0 ? allPagesNums.slice(0, 8) : [1]
+    for (let topUpRound = 0; topUpRound < 2 && acceptedQuestions.length < honestCount; topUpRound++) {
+      const missing = honestCount - acceptedQuestions.length
+      const avoidPool = [...(dedupeAgainstExisting ? existingQuestions : []), ...acceptedQuestions]
+      const topUpPrompt = buildChunkPrompt(missing, sanitizedText.slice(0, 12000), fallbackPages, avoidPool)
+      const topUpResult = await executeWithRetry(winningProvider.fn, topUpPrompt, missing).catch(() => null)
+      if (topUpResult?.invalidCount) invalidDroppedDuringParse += topUpResult.invalidCount
+      if (!topUpResult?.questions?.length) break
+      const added = filterAndDedupeBatch(topUpResult.questions, true)
+      if (added.length === 0) break
+      acceptedQuestions.push(...added)
+    }
   }
 
   acceptedQuestions = acceptedQuestions.slice(0, targetCount)
@@ -1081,7 +1176,7 @@ Return ONLY this JSON structure:
   logger.info(
     {
       provider: sourceProvider,
-      model: sourceProvider === 'gemini' ? (process.env.GEMINI_MODEL || 'gemini-3.5-flash') : sourceProvider === 'openai' ? 'gpt-4o-mini' : 'fixture-rules',
+      model: sourceProvider === 'gemini' ? usedGeminiModel : sourceProvider === 'openai' ? 'gpt-4o-mini' : 'fixture-rules',
       mode: hasSourceMaterial ? 'document-grounded' : 'topic-only',
       requestedCount: targetCount,
       honestCount,
@@ -1116,7 +1211,7 @@ Return ONLY this JSON structure:
     honestyNote,
     aiAudit: {
       provider: sourceProvider,
-      modelName: sourceProvider === 'gemini' ? (process.env.GEMINI_MODEL || 'gemini-3.5-flash') : sourceProvider === 'openai' ? 'gpt-4o-mini' : 'deterministic-mock',
+      modelName: sourceProvider === 'gemini' ? usedGeminiModel : sourceProvider === 'openai' ? 'gpt-4o-mini' : 'deterministic-mock',
       promptVersion: '2.3.0',
       extractionStats: {
         totalPages: pages?.length || 1,
