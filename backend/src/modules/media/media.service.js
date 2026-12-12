@@ -213,7 +213,7 @@ class MediaService {
 
     if (!liveBuffer && !targetLiveKey) {
       return this.recordAttemptIdentityResult({
-        targetAttemptId, studentId, examId, photoBuffer: null, cleanBase64,
+        targetAttemptId, studentId, examId, photoBuffer: null, cleanBase64, mode,
         result: {
           verified: false,
           similarity: 0,
@@ -231,7 +231,7 @@ class MediaService {
       const probeStr = `${cleanBase64} ${targetLiveKey || ''} ${decodedText}`.toLowerCase()
       if (probeStr.includes('no-match')) {
         return this.recordAttemptIdentityResult({
-          targetAttemptId, studentId, examId, photoBuffer: liveBuffer, cleanBase64,
+          targetAttemptId, studentId, examId, photoBuffer: liveBuffer, cleanBase64, mode,
           result: {
             verified: false,
             similarity: 42.0,
@@ -243,7 +243,7 @@ class MediaService {
       }
       if (probeStr.includes('no-face')) {
         return this.recordAttemptIdentityResult({
-          targetAttemptId, studentId, examId, photoBuffer: liveBuffer, cleanBase64,
+          targetAttemptId, studentId, examId, photoBuffer: liveBuffer, cleanBase64, mode,
           result: {
             verified: false,
             similarity: 0,
@@ -255,7 +255,7 @@ class MediaService {
       }
       if (probeStr.includes('multiple-faces')) {
         return this.recordAttemptIdentityResult({
-          targetAttemptId, studentId, examId, photoBuffer: liveBuffer, cleanBase64,
+          targetAttemptId, studentId, examId, photoBuffer: liveBuffer, cleanBase64, mode,
           result: {
             verified: false,
             similarity: 0,
@@ -267,7 +267,7 @@ class MediaService {
       }
       if (probeStr.includes('low-quality')) {
         return this.recordAttemptIdentityResult({
-          targetAttemptId, studentId, examId, photoBuffer: liveBuffer, cleanBase64,
+          targetAttemptId, studentId, examId, photoBuffer: liveBuffer, cleanBase64, mode,
           result: {
             verified: false,
             similarity: 0,
@@ -279,7 +279,7 @@ class MediaService {
       }
       if (probeStr.includes('service-error')) {
         return this.recordAttemptIdentityResult({
-          targetAttemptId, studentId, examId, photoBuffer: liveBuffer, cleanBase64,
+          targetAttemptId, studentId, examId, photoBuffer: liveBuffer, cleanBase64, mode,
           result: {
             verified: false,
             similarity: 0,
@@ -326,7 +326,7 @@ class MediaService {
 
       if (unmatched.length > 1 || (matches.length + unmatched.length > 1)) {
         return this.recordAttemptIdentityResult({
-          targetAttemptId, studentId, examId, photoBuffer: liveBuffer, cleanBase64,
+          targetAttemptId, studentId, examId, photoBuffer: liveBuffer, cleanBase64, mode,
           result: {
             verified: false,
             similarity: matches[0]?.Similarity || 0,
@@ -339,7 +339,7 @@ class MediaService {
 
       if (matches.length > 0 && matches[0].Similarity >= this.threshold) {
         return this.recordAttemptIdentityResult({
-          targetAttemptId, studentId, examId, photoBuffer: liveBuffer, cleanBase64,
+          targetAttemptId, studentId, examId, photoBuffer: liveBuffer, cleanBase64, mode,
           result: {
             verified: true,
             similarity: matches[0].Similarity,
@@ -364,7 +364,7 @@ class MediaService {
       logger.warn({ error: err.message, referencePhotoKey, targetLiveKey }, 'Rekognition CompareFaces failed')
       if (err.name === 'InvalidParameterException' || String(err.message).toLowerCase().includes('no face')) {
         return this.recordAttemptIdentityResult({
-          targetAttemptId, studentId, examId, photoBuffer: liveBuffer, cleanBase64,
+          targetAttemptId, studentId, examId, photoBuffer: liveBuffer, cleanBase64, mode,
           result: {
             verified: false,
             similarity: 0,
