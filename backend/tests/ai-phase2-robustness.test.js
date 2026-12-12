@@ -287,4 +287,147 @@ describe('Phase 2 AI Generator Robustness & Controller Integration Suite', () =>
       else delete prisma.exam
     }
   })
+
+  it('8. Retries transient ECONNABORTED timeout and tops up partial short-fall to exact requested count (10/10)', async () => {
+    process.env.GEMINI_API_KEY = 'fake-gemini-key'
+    let callCount = 0
+    const topics = [
+      'First-Come First-Served convoy effect in batch pipelines',
+      'Shortest Remaining Time First preemption overhead comparison',
+      'Round Robin time quantum sizing impact on context switching',
+      'Multilevel Feedback Queue aging threshold preventing starvation',
+      'Completely Fair Scheduler red-black tree virtual runtime tracking',
+      'Priority inversion mitigated by priority inheritance protocols',
+      'Real-time Earliest Deadline First schedulability utilization bound',
+      'Symmetric multiprocessing processor affinity cache warmth',
+      'I/O-bound process voluntary blocking before quantum expiry',
+      'Rate Monotonic Scheduling static priority period assignment'
+    ]
+    const mkMcq = (idx) => ({
+      questionText: `Which statement accurately evaluates ${topics[idx]}?`,
+      options: [`Correct analysis of ${topics[idx]}`, `Unrelated fault A${idx}`, `Incorrect premise B${idx}`, `Invalid metric C${idx}`],
+      correctOptionIndex: 0,
+      difficulty: 'MEDIUM'
+    })
+
+    mock.method(axios, 'post', async () => {
+      callCount++
+      if (callCount === 1) {
+        const err = new Error('timeout of 45000ms exceeded')
+        err.code = 'ECONNABORTED'
+        throw err
+      }
+      if (callCount === 2) {
+        // Simulates model initially returning only 3 questions when 10 were asked
+        return {
+          data: {
+            candidates: [{ content: { parts: [{ text: JSON.stringify({ questions: [mkMcq(0), mkMcq(1), mkMcq(2)] }) }] } }]
+          }
+        }
+      }
+      // Top-up round supplies the missing 7 questions
+      return {
+        data: {
+          candidates: [{
+            content: {
+              parts: [{
+                text: JSON.stringify({
+                  questions: [mkMcq(3), mkMcq(4), mkMcq(5), mkMcq(6), mkMcq(7), mkMcq(8), mkMcq(9)]
+                })
+              }]
+            }
+          }]
+        }
+      }
+    })
+
+    const result = await generateExamQuestions({
+      topic: 'Operating Systems CPU Scheduling',
+      syllabusText: '',
+      count: 10
+    })
+
+    assert.ok(callCount >= 3, `Expected retry + top-up pass, got ${callCount} calls`)
+    assert.equal(result.questions.length, 10)
+    assert.equal(result.aiAudit.modelName, 'gemini-3.5-flash-lite')
+  })
+
+  it('9. Multi-chunk document-grounded generation does not cap 10-question requests at 3', async () => {
+    process.env.GEMINI_API_KEY = 'fake-gemini-key'
+    const pages = Array.from({ length: 4 }, (_, i) => ({
+      pageNumber: i + 1,
+      wordCount: 400,
+      isReadable: true,
+      text: `Page ${i + 1} explains virtual memory paging hardware TLB misses page tables segmentation and swap partition eviction policies in detail. `.repeat(15)
+    }))
+    const fullText = pages.map((p) => p.text).join('\n\n')
+    const subtopics = [
+      'TLB shootdown invalidation',
+      'Two-level page table radix indexing',
+      'Copy-on-write fork page sharing',
+      'Clock second-chance eviction',
+      'Working set thrashing prevention',
+      'Huge page internal fragmentation',
+      'Inverted page table hashing',
+      'Belady anomaly in FIFO',
+      'Segmentation fault protection bounds',
+      'Demand paging page-fault handler'
+    ]
+    let qCounter = 0
+
+    mock.method(axios, 'post', async (_url, body) => {
+      const prompt = body?.contents?.[0]?.parts?.[0]?.text || ''
+      const m = prompt.match(/Target count for this slice:\s*(\d+)/i)
+      const sliceTarget = m ? parseInt(m[1], 10) : 5
+      const batch = []
+      for (let i = 0; i < sliceTarget; i++) {
+        const label = subtopics[qCounter % subtopics.length]
+        const n = ++qCounter
+        batch.push({
+          questionText: `In ${label} (item ${n}), what mechanism resolves TLB and page table lookups?`,
+          options: [`Hardware MMU walk ${n}`, `BIOS interrupt ${n}`, `DMA ring flush ${n}`, `Spinlock yield ${n}`],
+          correctOptionIndex: 0,
+          sourcePage: 1,
+          supportingExcerpt: 'explains virtual memory paging hardware TLB misses page tables segmentation'
+        })
+      }
+      return {
+        data: { candidates: [{ content: { parts: [{ text: JSON.stringify({ questions: batch }) }] } }] }
+      }
+    })
+
+    const result = await generateExamQuestions({
+      topic: 'Virtual Memory',
+      syllabusText: fullText,
+      pages,
+      count: 10
+    })
+
+    assert.equal(result.questions.length, 10)
+  })
+
+  it('10. toExamDto strips invigilatorCredentials and sebConfigKey from student exam payloads', () => {
+    const { toExamDto } = require('../src/modules/exams/exams.service')
+    const rawExam = {
+      id: 'ex-1',
+      createdById: 'fac-1',
+      proctoringConfig: {
+        sebRequired: true,
+        sebConfigKey: 'secret-seb-key-9999',
+        invigilatorCredentials: {
+          loginId: 'INV-AAAA-111',
+          password: 'PlaintextPassword!'
+        }
+      }
+    }
+
+    const studentDto = toExamDto(rawExam, { id: 'stu-1', role: 'STUDENT' })
+    assert.equal(studentDto.proctoringConfig.invigilatorCredentials, undefined)
+    assert.equal(studentDto.proctoringConfig.sebConfigKey, undefined)
+    assert.equal(studentDto.proctoringConfig.sebRequired, true)
+
+    const ownerDto = toExamDto(rawExam, { id: 'fac-1', role: 'FACULTY' })
+    assert.equal(ownerDto.proctoringConfig.invigilatorCredentials.loginId, 'INV-AAAA-111')
+    assert.equal(ownerDto.proctoringConfig.sebConfigKey, '••••••••9999')
+  })
 })

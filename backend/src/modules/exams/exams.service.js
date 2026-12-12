@@ -51,9 +51,10 @@ function toExamDto(exam, viewer = null) {
     }
   } else {
     // STUDENT, FACULTY non-owner, INVIGILATOR, unknown/null role:
-    // Remove sebConfigKey and sebFileKey, keep sebRequired boolean
+    // Remove sebConfigKey, sebFileKey, and invigilatorCredentials
     delete pConfig.sebConfigKey
     delete pConfig.sebFileKey
+    delete pConfig.invigilatorCredentials
     pConfig.sebRequired = sebRequired
   }
 

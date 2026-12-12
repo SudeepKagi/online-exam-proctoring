@@ -101,7 +101,7 @@ export default function ExamWizardStepUpload({
       try {
         // Quick estimate via lightweight capacity endpoint or fallback estimate
         const roughWords = Math.floor(selectedFile.size / 12)
-        const supported = Math.max(3, Math.min(50, Math.floor(roughWords / 130)))
+        const supported = Math.max(5, Math.min(50, Math.floor(roughWords / 35)))
         setExtractedCapacity({
           wordCount: roughWords,
           supportedCount: supported,
