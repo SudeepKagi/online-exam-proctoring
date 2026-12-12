@@ -21,7 +21,7 @@ const { io: ioc } = require('socket.io-client')
 
 const { prisma } = require('../src/infra/postgres/client')
 const { redisClient } = require('../src/infra/redis/client')
-const { signAccessToken } = require('../src/utils/jwt')
+const { signToken } = require('../src/utils/jwt')
 const { createWebSocketServer } = require('../src/infra/websocket/socket.server')
 const { socketEmitter } = require('../src/infra/websocket/emitter')
 const { proctoringService } = require('../src/modules/proctoring/proctoring.service')
@@ -121,8 +121,8 @@ describe('Real-Time Invigilator Violations & Telemetry Pipeline', () => {
       data: { examId: exam.id, userId: invigilatorUser.id, assignedRole: 'INVIGILATOR' }
     })
 
-    invToken = signAccessToken({ id: invigilatorUser.id, role: 'INVIGILATOR' })
-    studentToken = signAccessToken({ id: studentUser.id, role: 'STUDENT' })
+    invToken = signToken({ sub: invigilatorUser.id, id: invigilatorUser.id, role: 'INVIGILATOR' })
+    studentToken = signToken({ sub: studentUser.id, id: studentUser.id, role: 'STUDENT' })
 
     const app = express()
     app.use(express.json())
