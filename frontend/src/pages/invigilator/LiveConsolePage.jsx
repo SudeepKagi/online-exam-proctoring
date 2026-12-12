@@ -12,6 +12,25 @@ import ConsoleToolbar from '@/components/invigilator/ConsoleToolbar'
 import { getViolationDescription } from '@/shared/violationTypes'
 import { Loader2 } from 'lucide-react'
 
+const VALID_ATTEMPT_STATUSES = new Set([
+  'NOT_STARTED',
+  'IN_PROGRESS',
+  'SUSPENDED',
+  'SUBMITTED',
+  'TIMED_OUT',
+  'TERMINATED'
+])
+
+function pickAttemptStatus(incoming, fallback = 'IN_PROGRESS') {
+  if (incoming?.attemptStatus && VALID_ATTEMPT_STATUSES.has(incoming.attemptStatus)) {
+    return incoming.attemptStatus
+  }
+  if (incoming?.status && VALID_ATTEMPT_STATUSES.has(incoming.status)) {
+    return incoming.status
+  }
+  return fallback
+}
+
 function upsertCandidateRecord(prev, incoming, options = {}) {
   if (!incoming || (!incoming.attemptId && !incoming.studentId)) return prev
   const { incrementViolation = false } = options
@@ -30,7 +49,7 @@ function upsertCandidateRecord(prev, incoming, options = {}) {
       attemptId: incoming.attemptId || null,
       studentName: incoming.studentName || 'Candidate',
       institutionId: incoming.institutionId || '—',
-      attemptStatus: incoming.attemptStatus || incoming.status || 'IN_PROGRESS',
+      attemptStatus: pickAttemptStatus(incoming, 'IN_PROGRESS'),
       violationCount: initialCount,
       latestViolationType: incoming.latestViolationType || incoming.eventType || null,
       latestViolationReason: incoming.latestViolationReason || incoming.reason || incoming.description || null,
@@ -55,7 +74,7 @@ function upsertCandidateRecord(prev, incoming, options = {}) {
       studentId: incoming.studentId || c.studentId,
       studentName: incoming.studentName && incoming.studentName !== 'Student' ? incoming.studentName : c.studentName,
       institutionId: incoming.institutionId && incoming.institutionId !== '—' ? incoming.institutionId : c.institutionId,
-      attemptStatus: incoming.attemptStatus || incoming.status || c.attemptStatus,
+      attemptStatus: pickAttemptStatus(incoming, c.attemptStatus),
       violationCount: resolvedViolationCount,
       latestViolationType: incoming.latestViolationType || incoming.eventType || c.latestViolationType,
       latestViolationReason: incoming.latestViolationReason || incoming.reason || incoming.description || c.latestViolationReason,
@@ -240,7 +259,7 @@ export default function LiveConsolePage() {
       )) {
         setSelectedCandidate(prev => prev ? {
           ...prev,
-          attemptStatus: data.attemptStatus || data.status || prev.attemptStatus,
+          attemptStatus: pickAttemptStatus(data, prev.attemptStatus),
           violationCount: Math.max(prev.violationCount || 0, typeof data.violationCount === 'number' ? data.violationCount : 0),
           latestViolationType: data.latestViolationType || prev.latestViolationType,
           latestViolationReason: data.latestViolationReason || prev.latestViolationReason,
@@ -263,11 +282,13 @@ export default function LiveConsolePage() {
 
     const handleIdentityUpdated = (data) => {
       if (!data) return
+      const resolvedFaceStatus = data.faceStatus || (data.status === 'APPROVED' ? 'APPROVED' : data.status === 'REJECTED' ? 'REJECTED' : data.status)
       const normalized = {
         ...data,
-        faceStatus: data.faceStatus || (data.status === 'APPROVED' ? 'APPROVED' : data.status === 'REJECTED' ? 'REJECTED' : data.status),
-        faceVerified: data.status === 'APPROVED' || Boolean(data.faceVerified),
-        invigilatorApproved: data.status === 'APPROVED' || Boolean(data.invigilatorApproved)
+        status: undefined,
+        faceStatus: resolvedFaceStatus,
+        faceVerified: resolvedFaceStatus === 'APPROVED' || Boolean(data.faceVerified),
+        invigilatorApproved: resolvedFaceStatus === 'APPROVED' || Boolean(data.invigilatorApproved)
       }
       setCandidates(prev => upsertCandidateRecord(prev, normalized))
       const activeCand = selectedCandidateRef.current
