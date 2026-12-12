@@ -12,6 +12,8 @@ router.post('/violations', authenticateToken, proctoringController.logViolation)
 router.post('/proctoring/violation', authenticateToken, proctoringController.logViolation)
 router.post('/proctoring/violations', authenticateToken, proctoringController.logViolation)
 router.post('/attempts/:attemptId/violations', authenticateToken, proctoringController.logViolation)
+router.patch('/events/:logId/evidence', authenticateToken, proctoringController.attachEvidence)
+router.patch('/proctoring/events/:logId/evidence', authenticateToken, proctoringController.attachEvidence)
 
 // Invigilator Live Console Logs
 router.get('/attempts/:attemptId/violations', authenticateToken, proctoringController.getAttemptLogs)

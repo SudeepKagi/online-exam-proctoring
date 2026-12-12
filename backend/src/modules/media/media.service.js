@@ -11,7 +11,7 @@ class MediaService {
     this.threshold = Number(process.env.FACE_MATCH_THRESHOLD) || 90
   }
 
-  async recordAttemptIdentityResult({ targetAttemptId, studentId, examId, photoBuffer, cleanBase64, result }) {
+  async recordAttemptIdentityResult({ targetAttemptId, studentId, examId, photoBuffer, cleanBase64, result, mode = 'precheck' }) {
     try {
       let attempt = null
       if (targetAttemptId) {
@@ -20,7 +20,7 @@ class MediaService {
         attempt = await prisma.examAttempt.findUnique({
           where: { examId_studentId: { examId, studentId } }
         })
-        if (!attempt) {
+        if (!attempt && mode !== 'periodic') {
           attempt = await prisma.examAttempt.create({
             data: {
               examId,
@@ -33,7 +33,8 @@ class MediaService {
       }
 
       let photoKey = null
-      if (attempt && (photoBuffer || cleanBase64)) {
+      const isPeriodic = mode === 'periodic'
+      if (attempt && !isPeriodic && (photoBuffer || cleanBase64)) {
         photoKey = `attempts/${attempt.id}/identity-${Date.now()}.jpg`
         const buffer = photoBuffer || Buffer.from(cleanBase64, 'base64')
         try {
@@ -47,6 +48,31 @@ class MediaService {
           ? (similarity >= 95 ? 'HIGH' : 'MEDIUM')
           : (result.status === 'NO_REFERENCE' ? 'PENDING' : similarity > 0 ? 'LOW' : 'N/A')
 
+        // During live exam periodic monitoring: never clobber an explicit invigilator approval,
+        // and emit proctoring violations for NO_FACE / MULTIPLE_FACES / NO_MATCH.
+        if (isPeriodic) {
+          if (['NO_FACE', 'MULTIPLE_FACES', 'NO_MATCH'].includes(result.status)) {
+            if (result.status === 'NO_MATCH' && attempt.invigilatorApproved) {
+              return result
+            }
+            const { proctoringService } = require('../proctoring/proctoring.service')
+            const eventType = result.status === 'NO_MATCH' ? 'FACE_MISMATCH' : result.status
+            const snapUrl = cleanBase64 ? `data:image/jpeg;base64,${cleanBase64}` : null
+            await proctoringService.recordViolation({
+              attemptId: attempt.id,
+              examId: attempt.examId,
+              eventType,
+              metadata: {
+                reason: result.reason,
+                similarity: result.similarity ?? 0,
+                source: 'live_face_check',
+                ...(snapUrl && snapUrl.length <= 180000 ? { snapshotDataUrl: snapUrl } : {})
+              }
+            }).catch(() => {})
+          }
+          return result
+        }
+
         await prisma.examAttempt.update({
           where: { id: attempt.id },
           data: {
@@ -58,18 +84,25 @@ class MediaService {
           }
         }).catch(() => {})
 
-        if (result.status === 'NO_REFERENCE') {
-          try {
-            const { socketEmitter } = require('../../infra/websocket/emitter')
-            socketEmitter.emitToInvigilators(attempt.examId, 'identity:pending_approval', {
-              attemptId: attempt.id,
-              studentId,
-              status: result.status,
-              reason: result.reason,
-              photoKey
-            })
-          } catch (_) {}
-        }
+        try {
+          const { socketEmitter } = require('../../infra/websocket/emitter')
+          const identityPayload = {
+            examId: attempt.examId,
+            attemptId: attempt.id,
+            studentId: attempt.studentId || studentId,
+            status: result.status,
+            faceStatus: result.status,
+            faceVerified: Boolean(result.verified),
+            invigilatorApproved: Boolean(attempt.invigilatorApproved),
+            reason: result.reason,
+            photoKey
+          }
+          if (result.status === 'NO_REFERENCE') {
+            socketEmitter.emitToInvigilators(attempt.examId, 'identity:pending_approval', identityPayload)
+          }
+          socketEmitter.emitToInvigilators(attempt.examId, 'attempt:identity_updated', identityPayload)
+          socketEmitter.emitToInvigilators(attempt.examId, 'attempt:updated', identityPayload)
+        } catch (_) {}
       }
     } catch (_) {}
     return result
@@ -127,6 +160,7 @@ class MediaService {
     let targetLiveKey
     let imageBase64
     let examId
+    let mode = 'precheck'
 
     if (studentIdOrOpts && typeof studentIdOrOpts === 'object') {
       studentId = studentIdOrOpts.studentId
@@ -134,6 +168,7 @@ class MediaService {
       targetLiveKey = studentIdOrOpts.liveFrameKey
       imageBase64 = studentIdOrOpts.imageBase64 || studentIdOrOpts.image
       examId = studentIdOrOpts.examId
+      mode = studentIdOrOpts.mode || 'precheck'
     } else {
       studentId = studentIdOrOpts
       targetAttemptId = attemptId
@@ -160,7 +195,7 @@ class MediaService {
     // Phase 2 A.4: If no reference photo exists, reject with clear message
     if (!referencePhotoKey && !dataUrl) {
       return this.recordAttemptIdentityResult({
-        targetAttemptId, studentId, examId, photoBuffer: liveBuffer, cleanBase64,
+        targetAttemptId, studentId, examId, photoBuffer: liveBuffer, cleanBase64, mode,
         result: {
           verified: false,
           similarity: 0,
@@ -256,7 +291,7 @@ class MediaService {
       }
 
       return this.recordAttemptIdentityResult({
-        targetAttemptId, studentId, examId, photoBuffer: liveBuffer, cleanBase64,
+        targetAttemptId, studentId, examId, photoBuffer: liveBuffer, cleanBase64, mode,
         result: {
           verified: true,
           similarity: 96.5,
@@ -316,7 +351,7 @@ class MediaService {
       }
 
       return this.recordAttemptIdentityResult({
-        targetAttemptId, studentId, examId, photoBuffer: liveBuffer, cleanBase64,
+        targetAttemptId, studentId, examId, photoBuffer: liveBuffer, cleanBase64, mode,
         result: {
           verified: false,
           similarity: matches[0]?.Similarity || 0,
@@ -341,7 +376,7 @@ class MediaService {
       }
 
       return this.recordAttemptIdentityResult({
-        targetAttemptId, studentId, examId, photoBuffer: liveBuffer, cleanBase64,
+        targetAttemptId, studentId, examId, photoBuffer: liveBuffer, cleanBase64, mode,
         result: {
           verified: false,
           similarity: 0,

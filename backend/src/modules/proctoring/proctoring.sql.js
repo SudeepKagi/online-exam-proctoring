@@ -1,20 +1,26 @@
 const { prisma } = require('../../infra/postgres/client')
+const { getViolationDescription } = require('../../shared/violationTypes')
 
 function mapLogRecord(log) {
   if (!log) return null
+  const meta = (log.metadata && typeof log.metadata === 'object') ? log.metadata : {}
   return {
     id: String(log.id),
     attemptId: log.attemptId,
     eventType: log.eventType,
     severity: log.severity,
-    metadata: log.metadata,
+    metadata: meta,
+    reason: meta.reason || meta.detail || getViolationDescription(log.eventType, meta),
+    description: getViolationDescription(log.eventType, meta),
     evidenceS3Key: log.evidenceKey,
     evidenceKey: log.evidenceKey,
+    snapshotDataUrl: meta.snapshotDataUrl || null,
     timestamp: log.createdAt,
     createdAt: log.createdAt,
     studentId: log.attempt?.studentId,
     studentName: log.attempt?.student?.fullName,
-    studentEmail: log.attempt?.student?.email
+    studentEmail: log.attempt?.student?.email,
+    institutionId: log.attempt?.student?.institutionId || '—'
   }
 }
 
@@ -37,6 +43,13 @@ async function insertLog({ attemptId, eventType, severity = 'MEDIUM', metadata =
       updated = await prisma.examAttempt.update({
         where: { id: attemptId },
         data: { violationCount: { increment: 1 } },
+        include: { student: true, exam: true }
+      })
+    } catch (_) {}
+  } else if (attemptId && isHeartbeat) {
+    try {
+      updated = await prisma.examAttempt.findUnique({
+        where: { id: attemptId },
         include: { student: true, exam: true }
       })
     } catch (_) {}

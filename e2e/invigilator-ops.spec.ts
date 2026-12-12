@@ -74,24 +74,20 @@ test.describe('E2E: Invigilator Operations Flow', () => {
       await student.page.goto(`/student/exams/${examId}/arena`)
       await expect(student.page.getByText('Question 1 of 1')).toBeVisible({ timeout: 15000 })
 
-      // 4. Trigger Tab Switch Violation from Student
+      // 4. Trigger Multiple Distinct Violations from Student (without reloading invigilator console!)
       await student.page.evaluate(() => {
         Object.defineProperty(document, 'visibilityState', { value: 'hidden', writable: true })
         document.dispatchEvent(new Event('visibilitychange'))
       })
+      await student.page.keyboard.press('F12')
+      await student.page.keyboard.press('Control+c')
 
-      // Also ensure violation is logged to API to guarantee ingestion
-      await api.for(student).postRaw('/api/v1/proctoring/events', {
-        examId,
-        eventType: 'TAB_SWITCH',
-        severity: 'HIGH',
-        metadata: { source: 'window_blur', timestamp: new Date().toISOString() }
-      })
-
-      // 5. Invigilator sees student card and clicks to open Sheet
-      await invigilator.page.reload()
+      // 5. Invigilator sees student card AND live Violation Stream auto-render in real time (NO reload!)
       const studentCard = invigilator.page.locator('[data-testid="candidate-card"], [data-slot="card"]').filter({ hasText: /Alice Johnson|Candidate/i }).first()
-      await expect(studentCard).toBeVisible({ timeout: 10000 })
+      await expect(studentCard).toBeVisible({ timeout: 15000 })
+      await expect(studentCard).toContainText(/Violations/i, { timeout: 10000 })
+      await expect(invigilator.page.getByTestId('violation-stream')).toContainText(/Tab Switch|Developer Tools|Clipboard Copy/i, { timeout: 15000 })
+      await expect(invigilator.page.getByTestId('violation-stream')).toContainText(/F12|switched browser tabs|copy/i, { timeout: 15000 })
 
       // Click Audit History button on card to open Sheet
       await studentCard.getByRole('button', { name: /Audit History/i }).click()

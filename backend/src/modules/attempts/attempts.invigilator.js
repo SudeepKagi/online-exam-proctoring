@@ -28,6 +28,12 @@ async function suspendAttempt(attemptId, invigilatorId, reason = 'Administrative
   const updated = await attemptsSql.updateAttemptStatus(attemptId, 'SUSPENDED')
   try {
     socketEmitter.emitToAttempt(attemptId, 'attempt:suspended', { reason, by: invigilatorId })
+    socketEmitter.emitToInvigilators(attempt.examId, 'attempt:updated', {
+      examId: attempt.examId,
+      attemptId,
+      studentId: attempt.studentId,
+      attemptStatus: 'SUSPENDED'
+    })
   } catch (_) {}
   return updated
 }
@@ -53,6 +59,12 @@ async function resumeAttempt(attemptId, invigilatorId) {
   const updated = await attemptsSql.updateAttemptStatus(attemptId, 'IN_PROGRESS')
   try {
     socketEmitter.emitToAttempt(attemptId, 'attempt:resumed', { by: invigilatorId })
+    socketEmitter.emitToInvigilators(attempt.examId, 'attempt:updated', {
+      examId: attempt.examId,
+      attemptId,
+      studentId: attempt.studentId,
+      attemptStatus: 'IN_PROGRESS'
+    })
   } catch (_) {}
   return updated
 }
@@ -72,7 +84,9 @@ async function terminateAttempt(attemptId, invigilatorId, reason = 'Invigilator 
   const graded = await attemptsSql.submitAndGradeAttempt(attemptId)
   try {
     socketEmitter.emitToAttempt(attemptId, 'attempt:terminated', { reason, by: invigilatorId, attemptId })
-    socketEmitter.emitToInvigilators(attempt.examId, 'student:terminated', { attemptId, studentId: attempt.studentId, by: invigilatorId })
+    const termPayload = { attemptId, studentId: attempt.studentId, by: invigilatorId, attemptStatus: 'SUBMITTED' }
+    socketEmitter.emitToInvigilators(attempt.examId, 'student:terminated', termPayload)
+    socketEmitter.emitToInvigilators(attempt.examId, 'attempt:updated', termPayload)
   } catch (_) {}
   return graded || attempt
 }
@@ -106,7 +120,14 @@ async function autoSubmitExpiredAttempts() {
           attemptId: att.id,
           studentId: att.studentId,
           status: 'TIMED_OUT',
+          attemptStatus: 'TIMED_OUT',
           score: graded.score
+        })
+        socketEmitter.emitToInvigilators(att.examId, 'attempt:updated', {
+          examId: att.examId,
+          attemptId: att.id,
+          studentId: att.studentId,
+          attemptStatus: 'TIMED_OUT'
         })
       } catch (_) {}
       results.push({ id: att.id, status: 'TIMED_OUT', score: graded.score })

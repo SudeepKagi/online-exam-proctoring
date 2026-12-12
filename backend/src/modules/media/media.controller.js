@@ -25,7 +25,7 @@ async function presignUpload(req, res, next) {
 
 async function verifyFace(req, res, next) {
   try {
-    const { image, imageBase64, liveFrameKey, attemptId, examId } = req.body
+    const { image, imageBase64, liveFrameKey, attemptId, examId, mode } = req.body
     const studentId = req.user?.id
     const targetAttemptId = attemptId || req.params.attemptId
 
@@ -34,7 +34,8 @@ async function verifyFace(req, res, next) {
       imageBase64: imageBase64 || image,
       liveFrameKey,
       attemptId: targetAttemptId,
-      examId
+      examId,
+      mode: mode || 'precheck'
     })
     return res.status(200).json(result)
   } catch (err) {
