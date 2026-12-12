@@ -2,7 +2,7 @@ import React, { useState } from 'react'
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '@/components/ui/sheet'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { formatViolationType } from '@/shared/violationTypes'
+import { formatViolationType, getViolationLabel, getViolationDescription } from '@/shared/violationTypes'
 import { ShieldCheck, ShieldAlert, CheckCircle, XCircle, Maximize2, X, Image as ImageIcon } from 'lucide-react'
 
 export default function CandidateAuditSheet({
@@ -158,23 +158,54 @@ export default function CandidateAuditSheet({
               ) : (
                 <div className="space-y-2">
                   {auditHistory.map((l, idx) => {
-                    const snapUrl = l.metadata?.snapshotDataUrl || (l.evidenceS3Key?.startsWith('data:') ? l.evidenceS3Key : null)
+                    const snapUrl = l.snapshotDataUrl || l.metadata?.snapshotDataUrl || (l.evidenceS3Key?.startsWith('data:') ? l.evidenceS3Key : null)
                     const s3Key = l.evidenceS3Key || l.evidenceKey
+                    const label = getViolationLabel(l.eventType)
+                    const code = formatViolationType(l.eventType)
+                    const detail = l.description || l.reason || getViolationDescription(l.eventType, l.metadata)
+                    const meta = (l.metadata && typeof l.metadata === 'object') ? l.metadata : {}
 
                     return (
                       <div
                         key={l.id ? `audit-${l.id}` : `audit-idx-${idx}`}
                         className="p-3 rounded-[12px] bg-[#fbfbff] text-xs space-y-1.5"
                       >
-                        <div className="flex justify-between items-center font-[420]">
-                          <span className="text-[#28253b]">{formatViolationType(l.eventType)}</span>
+                        <div className="flex justify-between items-start gap-2 font-[420]">
+                          <div className="min-w-0">
+                            <span className="text-[#28253b] font-[480] block">{label}</span>
+                            {code && code !== label && (
+                              <span className="text-[10px] font-mono text-[#554e7b]">{code}</span>
+                            )}
+                          </div>
                           <Badge
                             variant="outline"
-                            className="border-0 bg-[#edecfb] text-[#554e7b] font-mono text-[10px] rounded-[20px]"
+                            className="border-0 bg-[#edecfb] text-[#554e7b] font-mono text-[10px] rounded-[40px] shrink-0"
                           >
                             {l.severity}
                           </Badge>
                         </div>
+
+                        <p className="text-[11px] font-[360] text-[#554e7b] leading-snug">{detail}</p>
+
+                        {(meta.shortcut || meta.dimensions || meta.source) && (
+                          <div className="flex flex-wrap gap-1">
+                            {meta.shortcut && (
+                              <span className="text-[9px] font-mono px-1.5 py-0.5 rounded-[40px] bg-[#edecfb] text-[#28253b]">
+                                {meta.shortcut}
+                              </span>
+                            )}
+                            {meta.dimensions && (
+                              <span className="text-[9px] font-mono px-1.5 py-0.5 rounded-[40px] bg-[#edecfb] text-[#554e7b]">
+                                {meta.dimensions}
+                              </span>
+                            )}
+                            {meta.source && (
+                              <span className="text-[9px] font-mono px-1.5 py-0.5 rounded-[40px] bg-white text-[#554e7b]">
+                                {meta.source}
+                              </span>
+                            )}
+                          </div>
+                        )}
 
                         <div className="flex items-center justify-between text-[10px] text-[#554e7b] font-mono">
                           <span>{new Date(l.createdAt || Date.now()).toLocaleTimeString()}</span>

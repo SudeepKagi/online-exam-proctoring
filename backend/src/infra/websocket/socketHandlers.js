@@ -164,15 +164,33 @@ function registerSocketEvents(io, socket) {
       }
 
       const verifiedExamId = socket.activeExamId
-      const res = await proctoringService.recordViolation(attemptId, socket.user.id, eventType, metadata, clientTimestamp, io)
+      const metaObj = (metadata && typeof metadata === 'object') ? { ...metadata } : {}
+      if (clientTimestamp) metaObj.clientTimestamp = clientTimestamp
+      if (!metaObj.source) metaObj.source = 'websocket'
 
-      if (res?.recorded && verifiedExamId) {
+      const res = await proctoringService.recordViolation({
+        attemptId,
+        examId: verifiedExamId,
+        eventType,
+        severity: metaObj.severity || null,
+        metadata: metaObj
+      })
+
+      if (res?.id && verifiedExamId) {
         io.to(`inv:${verifiedExamId}`).emit('violation:new', {
-          attemptId, violationId: res.violationId ? String(res.violationId) : null,
-          studentId: socket.user.id, eventType: res.eventType, severity: res.severity, timestamp: new Date().toISOString()
+          attemptId,
+          violationId: String(res.id),
+          studentId: socket.user.id,
+          eventType: res.eventType,
+          severity: res.severity,
+          metadata: res.metadata || metaObj,
+          timestamp: new Date().toISOString()
         })
         rosterCoalescer.queueDelta(verifiedExamId, {
-          attemptId, studentId: socket.user.id, lastViolation: res.eventType, severity: res.severity
+          attemptId,
+          studentId: socket.user.id,
+          lastViolation: res.eventType,
+          severity: res.severity
         })
       }
       if (typeof ack === 'function') ack({ success: true, result: res })

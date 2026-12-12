@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect } from 'react'
 import { api, errorMessage } from '@/lib/apiClient'
 import cameraStore from '@/lib/cameraStore'
+import { disconnectSocket } from '@/lib/socketClient'
 
 const defaultAuthContext = {
   user: null,
@@ -53,6 +54,7 @@ export function AuthProvider({ children }) {
       const res = await api.post('/auth/login', payload)
       const loggedUser = res.data?.user
       if (loggedUser) {
+        disconnectSocket()
         setUser(loggedUser)
         setRole(loggedUser.role)
         localStorage.setItem('proctornet_logged_in', 'true')
@@ -70,6 +72,7 @@ export function AuthProvider({ children }) {
   const logout = async () => {
     try {
       cameraStore.releaseCamera('logout')
+      disconnectSocket()
       await api.post('/auth/logout') // terms-ok: backend endpoint
     } catch (_) {}
     localStorage.removeItem('proctornet_logged_in')

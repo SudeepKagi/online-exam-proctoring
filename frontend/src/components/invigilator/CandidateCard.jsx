@@ -3,7 +3,7 @@ import { Card, CardHeader, CardTitle, CardContent, CardFooter } from '@/componen
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ShieldCheck, ShieldAlert, PauseCircle, PlayCircle, Clock, ZoomIn, UserCheck } from 'lucide-react'
-import { formatViolationType } from '@/shared/violationTypes'
+import { formatViolationType, getViolationLabel } from '@/shared/violationTypes'
 
 export default function CandidateCard({
   candidate,
@@ -68,10 +68,11 @@ export default function CandidateCard({
             institutionId: candidate.institutionId,
             snapshotDataUrl: snapshotUrl,
             eventType: candidate.latestViolationType || 'VIOLATION_SCREENSHOT',
+            description: candidate.latestViolationReason || null,
             createdAt: candidate.lastActiveAt
           })}
           className={`aspect-video rounded-[12px] relative overflow-hidden flex flex-col items-center justify-center text-xs group transition ${
-            hasSnapshot ? 'cursor-pointer shadow-inner bg-black/5' : 'bg-[#edecfb] text-[#554e7b]'
+            hasSnapshot ? 'cursor-pointer shadow-inner bg-[#fbfbff]' : 'bg-[#edecfb] text-[#554e7b]'
           }`}
         >
           {hasSnapshot ? (
@@ -81,20 +82,25 @@ export default function CandidateCard({
                 alt={`${candidate.studentName} Violation Screenshot`}
                 className="w-full h-full object-cover transition group-hover:scale-105"
               />
-              <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition flex items-center justify-center text-white gap-1 text-[11px] font-[420]">
+              <div className="absolute inset-0 bg-[#28253b]/40 opacity-0 group-hover:opacity-100 transition flex items-center justify-center text-white gap-1 text-[11px] font-[420]">
                 <ZoomIn className="w-3.5 h-3.5" /> Inspect Screenshot
               </div>
-              <div className="absolute bottom-1.5 right-1.5 bg-black/70 text-white text-[9px] font-mono px-1.5 py-0.5 rounded">
+              <div className="absolute bottom-1.5 right-1.5 bg-[#28253b]/80 text-white text-[9px] font-mono px-2 py-0.5 rounded-[40px] max-w-[90%] truncate">
                 {candidate.latestViolationType ? formatViolationType(candidate.latestViolationType) : 'Screenshot'}
               </div>
             </>
           ) : candidate.violationCount > 0 ? (
-            <>
-              <ShieldAlert className="w-5 h-5 text-[#554e7b]" />
-              <span className="text-[10px] font-mono text-[#554e7b] mt-1">
-                {candidate.latestViolationType ? formatViolationType(candidate.latestViolationType) : 'Violation Logged'}
+            <div className="px-3 text-center space-y-1">
+              <ShieldAlert className="w-5 h-5 text-[#5266eb] mx-auto" />
+              <span className="text-[11px] font-[480] text-[#28253b] block truncate">
+                {candidate.latestViolationType ? getViolationLabel(candidate.latestViolationType) : 'Violation Logged'}
               </span>
-            </>
+              {candidate.latestViolationReason && (
+                <span className="text-[10px] font-[360] text-[#554e7b] line-clamp-2 block leading-tight">
+                  {candidate.latestViolationReason}
+                </span>
+              )}
+            </div>
           ) : (
             <>
               <ShieldCheck className="w-5 h-5 text-[#5266eb]" />

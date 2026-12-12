@@ -10,6 +10,8 @@ import { useExamTimer } from '@/hooks/useExamTimer'
 import { useAnswerAutosave } from '@/hooks/useAnswerAutosave'
 import { useScreenProctoring } from '@/hooks/useScreenProctoring'
 import { useArenaSocketAndTab, restoreAnswers } from '@/hooks/useArenaSocketAndTab'
+import { useCamera } from '@/hooks/useCamera'
+import ProctoringInterruptedOverlay from '@/components/exam/ProctoringInterruptedOverlay'
 import QuestionPalette from '@/components/exam/QuestionPalette'
 import QuestionCard from '@/components/exam/QuestionCard'
 import { Button } from '@/components/ui/button'
@@ -52,6 +54,9 @@ export default function ExamArenaPage() {
 
   const teardownTimerRef = useRef(null)
   const stableIdempotencyKeyRef = useRef(null)
+  const prevCameraStatusRef = useRef('idle')
+  const camera = useCamera()
+  const { releaseCamera } = camera
 
   const getStableIdempotencyKey = useCallback(() => {
     if (!stableIdempotencyKeyRef.current) {
@@ -102,6 +107,7 @@ export default function ExamArenaPage() {
         submitData = res.data
       }
       if (document.fullscreenElement) await document.exitFullscreen().catch(() => {})
+      releaseCamera('exam_submitted')
       const releaseAt = submitData?.resultsReleaseAt || exam?.endTime || null
       const serverNowMs = submitData?.serverTime ? new Date(submitData.serverTime).getTime() : (Date.now() + serverOffsetMs)
       const released = Boolean(submitData?.resultsReleased) || (releaseAt ? serverNowMs >= new Date(releaseAt).getTime() : false)
@@ -115,7 +121,7 @@ export default function ExamArenaPage() {
       setSubmitting(false)
       setIsTimeUpSubmitting(false)
     }
-  }, [submitting, flushDirtyAnswers, attempt?.id, exam?.endTime, serverOffsetMs, getStableIdempotencyKey, handleTerminationExit])
+  }, [submitting, flushDirtyAnswers, releaseCamera, attempt?.id, exam?.endTime, serverOffsetMs, getStableIdempotencyKey, handleTerminationExit])
 
   const { formatTime } = useExamTimer({
     expiresAt: attempt?.expiresAt,
@@ -138,7 +144,139 @@ export default function ExamArenaPage() {
     attemptId: attempt?.id,
     examId: id,
     onViolation: handleViolationDetected,
+    enabled: Boolean(attempt?.id && !isSubmitted && !loading)
   })
+
+  const cameraRequired = Boolean(exam?.proctoringConfig?.cameraRequired)
+
+  // Maintain active webcam stream, detect disconnect, and stream periodic snapshots / face checks
+  useEffect(() => {
+    if (!cameraRequired || !attempt?.id || isSubmitted) return
+    if (camera.status === 'idle') {
+      camera.requestCamera().catch(() => {})
+    }
+  }, [cameraRequired, attempt?.id, isSubmitted, camera])
+
+  useEffect(() => {
+    if (!cameraRequired || !attempt?.id || isSubmitted) return
+    const prev = prevCameraStatusRef.current
+    prevCameraStatusRef.current = camera.status
+    if (prev !== 'lost' && camera.status === 'lost') {
+      recordViolationEvent('CAMERA_DISCONNECTED', 'CRITICAL', {
+        reason: 'Live webcam stream disconnected or revoked during examination',
+        source: 'camera_monitor'
+      })
+    }
+  }, [cameraRequired, attempt?.id, isSubmitted, camera.status, recordViolationEvent])
+
+  useEffect(() => {
+    if (!cameraRequired || !attempt?.id || isSubmitted || camera.status !== 'live') return
+
+    const captureFrameDataUrl = () => {
+      try {
+        const video = camera.videoRef?.current
+        if (!video || video.readyState < 2 || !video.videoWidth) return null
+        const canvas = document.createElement('canvas')
+        canvas.width = 320
+        canvas.height = 180
+        const ctx = canvas.getContext('2d')
+        if (!ctx) return null
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
+        return canvas.toDataURL('image/jpeg', 0.55)
+      } catch (_) {
+        return null
+      }
+    }
+
+    const heartbeatTimer = setInterval(() => {
+      const frame = captureFrameDataUrl()
+      if (frame) {
+        recordViolationEvent('HEARTBEAT_SNAPSHOT', 'LOW', {
+          snapshotDataUrl: frame,
+          source: 'camera_heartbeat',
+          bypassCooldown: true
+        })
+      }
+    }, 25000)
+
+    const faceTimer = setInterval(() => {
+      const frame = captureFrameDataUrl()
+      if (!frame) return
+      apiClient.post('/media/verify-face', {
+        mode: 'periodic',
+        attemptId: attempt.id,
+        examId: id,
+        imageBase64: frame
+      }).catch(() => {})
+    }, 45000)
+
+    return () => {
+      clearInterval(heartbeatTimer)
+      clearInterval(faceTimer)
+    }
+  }, [cameraRequired, attempt?.id, id, isSubmitted, camera.status, camera.videoRef, recordViolationEvent])
+
+  // Ambient voice/audio monitoring when camera/mic proctoring is active (non-blocking)
+  useEffect(() => {
+    if (!cameraRequired || !attempt?.id || isSubmitted) return
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) return
+    const AudioCtx = window.AudioContext || window.webkitAudioContext
+    if (!AudioCtx) return
+
+    let active = true
+    let audioCtx = null
+    let micStream = null
+    let sampleTimer = null
+    let loudStreak = 0
+
+    navigator.mediaDevices.getUserMedia({ audio: true })
+      .then((stream) => {
+        if (!active) {
+          stream.getTracks().forEach(t => t.stop())
+          return
+        }
+        micStream = stream
+        audioCtx = new AudioCtx()
+        const source = audioCtx.createMediaStreamSource(stream)
+        const analyser = audioCtx.createAnalyser()
+        analyser.fftSize = 512
+        source.connect(analyser)
+        const buf = new Uint8Array(analyser.fftSize)
+
+        sampleTimer = setInterval(() => {
+          if (!active) return
+          analyser.getByteTimeDomainData(buf)
+          let sumSq = 0
+          for (let i = 0; i < buf.length; i++) {
+            const norm = (buf[i] - 128) / 128
+            sumSq += norm * norm
+          }
+          const rms = Math.sqrt(sumSq / buf.length)
+          if (rms >= 0.065) {
+            loudStreak += 1
+            if (loudStreak >= 2) {
+              loudStreak = 0
+              const rmsDb = Math.round(20 * Math.log10(Math.max(rms, 0.0001)))
+              recordViolationEvent('VOICE_DETECTED', 'HIGH', {
+                reason: `Sustained speech or background audio detected (${rmsDb} dB)`,
+                rmsDb,
+                source: 'audio_monitor'
+              })
+            }
+          } else {
+            loudStreak = 0
+          }
+        }, 1500)
+      })
+      .catch(() => {})
+
+    return () => {
+      active = false
+      if (sampleTimer) clearInterval(sampleTimer)
+      if (micStream) micStream.getTracks().forEach(t => t.stop())
+      if (audioCtx && audioCtx.state !== 'closed') audioCtx.close().catch(() => {})
+    }
+  }, [cameraRequired, attempt?.id, isSubmitted, recordViolationEvent])
 
   // Listen for mid-exam token expiration
   useEffect(() => {
@@ -790,6 +928,25 @@ export default function ExamArenaPage() {
             </form>
           </div>
         </div>
+      )}
+
+      {cameraRequired && (
+        <video
+          ref={camera.attachVideoRef}
+          muted
+          autoPlay
+          playsInline
+          aria-hidden="true"
+          className="hidden"
+        />
+      )}
+
+      {cameraRequired && camera.status === 'lost' && (
+        <ProctoringInterruptedOverlay
+          isOpen={true}
+          cameraLost={true}
+          onReEnableCamera={() => camera.retryCamera()}
+        />
       )}
 
       {isSuspended && <SuspendedOverlay />}

@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/input'
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
 import EmptyState from '@/components/common/EmptyState'
 import { api, ensureArray, errorMessage } from '@/lib/apiClient'
-import { formatViolationType } from '@/shared/violationTypes'
+import { formatViolationType, getViolationLabel, getViolationDescription } from '@/shared/violationTypes'
 import {
   ShieldAlert,
   AlertTriangle,
@@ -247,7 +247,11 @@ export default function ExamViolationsTab({ examId }) {
                           <p className="text-[11px] text-[#554e7b]">{log.studentEmail || '—'}</p>
                         </TableCell>
                         <TableCell className="text-xs font-[420] text-[#28253b]">
-                          {formatViolationType(log.eventType)}
+                          <p className="font-[480] text-[#28253b]">{getViolationLabel(log.eventType)}</p>
+                          <p className="text-[11px] font-[360] text-[#554e7b] max-w-xs">
+                            {log.description || log.reason || getViolationDescription(log.eventType, log.metadata)}
+                          </p>
+                          <span className="text-[10px] font-mono text-[#70707d]">{formatViolationType(log.eventType)}</span>
                         </TableCell>
                         <TableCell>
                           <Badge

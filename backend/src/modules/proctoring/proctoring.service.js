@@ -4,9 +4,17 @@ const proctoringSql = require('./proctoring.sql')
 const { socketEmitter } = require('../../infra/websocket/emitter')
 const { logger } = require('../../shared/logging')
 const { prisma } = require('../../infra/postgres/client')
+const { ROLES, normalizeRole } = require('../../shared/roles')
+const {
+  normalizeViolationType,
+  CANONICAL_SEVERITY,
+  getViolationDescription
+} = require('../../shared/violationTypes')
+
+const HEARTBEAT_EVENT_TYPES = new Set(['HEARTBEAT_SNAPSHOT', 'SCREEN_SAMPLE'])
 
 class ProctoringService {
-  constructor(maxBatch = 100, flushIntervalMs = 150) {
+  constructor(maxBatch = 100, flushIntervalMs = 50) {
     this.buffer = []
     this.maxBatch = maxBatch
     this.flushIntervalMs = flushIntervalMs
@@ -16,31 +24,106 @@ class ProctoringService {
 
   setIO(io) { this.io = io }
 
-  async recordViolation({ attemptId, examId, eventType, severity = 'MEDIUM', metadata = {}, evidenceS3Key = null }) {
+  async recordViolation({ attemptId, examId, eventType, severity = null, metadata = {}, evidenceS3Key = null }) {
     if (!attemptId || !eventType) {
       const err = new Error('attemptId and eventType are required')
       err.status = 400
       throw err
     }
 
+    const rawType = String(eventType).trim()
+    const isHeartbeat = HEARTBEAT_EVENT_TYPES.has(rawType)
+    const canonicalType = isHeartbeat ? rawType : (normalizeViolationType(rawType) || rawType)
+    const resolvedSeverity = String(severity || CANONICAL_SEVERITY[canonicalType] || 'MEDIUM').toUpperCase()
+
     const snapshotDataUrl = metadata?.snapshotDataUrl || null
-    const meta = { ...metadata, ...(snapshotDataUrl ? { snapshotDataUrl } : {}) }
+    const cleanMeta = (metadata && typeof metadata === 'object') ? { ...metadata } : {}
+    if (!isHeartbeat && !cleanMeta.reason && !cleanMeta.detail && !cleanMeta.description) {
+      cleanMeta.reason = getViolationDescription(canonicalType, cleanMeta)
+    }
+    if (snapshotDataUrl) cleanMeta.snapshotDataUrl = snapshotDataUrl
 
     return new Promise((resolve, reject) => {
       this.buffer.push({
-        attemptId, examId, eventType, severity, metadata: meta,
+        attemptId,
+        examId,
+        eventType: canonicalType,
+        severity: resolvedSeverity,
+        metadata: cleanMeta,
         evidenceS3Key: evidenceS3Key || (snapshotDataUrl ? 'inline-base64' : null),
-        resolve, reject
+        resolve,
+        reject
       })
-
-      this.broadcastLiveEvent({ attemptId, examId, eventType, severity, snapshotDataUrl, metadata: meta }).catch(() => {})
 
       if (this.buffer.length >= this.maxBatch) this.flush()
       else if (!this.timer) this.timer = setTimeout(() => this.flush(), this.flushIntervalMs)
     })
   }
 
+  emitLiveInsertedEvent(insertedRecord, queuedItem) {
+    try {
+      const att = insertedRecord?.updatedAttempt
+      const targetExamId = queuedItem?.examId || att?.examId
+      if (!targetExamId) return
+
+      const eventType = insertedRecord?.eventType || queuedItem.eventType
+      const severity = insertedRecord?.severity || queuedItem.severity || 'MEDIUM'
+      const metadata = (insertedRecord?.metadata && typeof insertedRecord.metadata === 'object')
+        ? { ...insertedRecord.metadata }
+        : { ...(queuedItem?.metadata || {}) }
+      const snapshotDataUrl = metadata.snapshotDataUrl || queuedItem?.metadata?.snapshotDataUrl || null
+      if (snapshotDataUrl) delete metadata.snapshotDataUrl
+
+      const studentId = att?.studentId || insertedRecord?.studentId || metadata.studentId || null
+      const studentName = att?.student?.fullName || insertedRecord?.studentName || metadata.studentName || 'Student'
+      const institutionId = att?.student?.institutionId || insertedRecord?.institutionId || metadata.institutionId || '—'
+      const violationCount = att?.violationCount ?? 0
+      const status = att?.status || 'IN_PROGRESS'
+      const createdAt = insertedRecord?.createdAt || new Date().toISOString()
+      const description = getViolationDescription(eventType, metadata)
+      const isHeartbeat = HEARTBEAT_EVENT_TYPES.has(eventType)
+
+      if (!isHeartbeat) {
+        socketEmitter.emitToInvigilators(targetExamId, 'proctoring:violation', {
+          id: insertedRecord?.id ? String(insertedRecord.id) : `live-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+          attemptId: queuedItem.attemptId,
+          examId: targetExamId,
+          studentId,
+          studentName,
+          institutionId,
+          eventType,
+          severity,
+          metadata,
+          reason: metadata.reason || description,
+          description,
+          snapshotDataUrl,
+          evidenceKey: insertedRecord?.evidenceKey || queuedItem?.evidenceS3Key || null,
+          violationCount,
+          attemptStatus: status,
+          createdAt
+        })
+      }
+
+      socketEmitter.emitToInvigilators(targetExamId, 'attempt:updated', {
+        examId: targetExamId,
+        attemptId: queuedItem.attemptId,
+        studentId,
+        studentName,
+        institutionId,
+        attemptStatus: status,
+        violationCount,
+        ...(isHeartbeat ? {} : { latestViolationType: eventType, latestViolationReason: description }),
+        ...(snapshotDataUrl ? { latestSnapshotUrl: snapshotDataUrl } : {}),
+        faceStatus: att?.faceStatus,
+        faceVerified: att?.faceVerified,
+        invigilatorApproved: att?.invigilatorApproved,
+        lastActiveAt: createdAt
+      })
+    } catch (_) {}
+  }
+
   async broadcastLiveEvent({ attemptId, examId, eventType, severity, snapshotDataUrl, metadata }) {
+    // Kept for backward compatibility if called directly by external tests/hooks
     try {
       const att = await prisma.examAttempt.findUnique({
         where: { id: attemptId },
@@ -49,25 +132,94 @@ class ProctoringService {
       const targetExamId = examId || att?.examId
       if (!targetExamId) return
 
+      const studentId = att?.studentId || metadata?.studentId || null
       const studentName = att?.student?.fullName || metadata?.studentName || 'Student'
       const institutionId = att?.student?.institutionId || metadata?.institutionId || '—'
       const violationCount = att?.violationCount || 0
       const status = att?.status || 'IN_PROGRESS'
-      const isHeartbeat = eventType === 'HEARTBEAT_SNAPSHOT' || eventType === 'SCREEN_SAMPLE'
+      const cleanMeta = (metadata && typeof metadata === 'object') ? { ...metadata } : {}
+      if (snapshotDataUrl) delete cleanMeta.snapshotDataUrl
+      const description = getViolationDescription(eventType, cleanMeta)
+      const isHeartbeat = HEARTBEAT_EVENT_TYPES.has(eventType)
 
       if (!isHeartbeat) {
         socketEmitter.emitToInvigilators(targetExamId, 'proctoring:violation', {
           id: `live-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-          attemptId, studentName, institutionId, eventType, severity,
+          attemptId, examId: targetExamId, studentId, studentName, institutionId, eventType, severity,
+          metadata: cleanMeta, reason: cleanMeta.reason || description, description,
           snapshotDataUrl, violationCount, attemptStatus: status, createdAt: new Date().toISOString()
         })
       }
 
       socketEmitter.emitToInvigilators(targetExamId, 'attempt:updated', {
-        attemptId, studentName, institutionId, attemptStatus: status,
-        violationCount, latestSnapshotUrl: snapshotDataUrl, lastActiveAt: new Date().toISOString()
+        examId: targetExamId, attemptId, studentId, studentName, institutionId, attemptStatus: status,
+        violationCount, ...(isHeartbeat ? {} : { latestViolationType: eventType, latestViolationReason: description }),
+        ...(snapshotDataUrl ? { latestSnapshotUrl: snapshotDataUrl } : {}), lastActiveAt: new Date().toISOString()
       })
     } catch (_) {}
+  }
+
+  async attachEvidenceToLog(logId, user, { evidenceKey = null, snapshotDataUrl = null } = {}) {
+    const parsedId = /^\d+$/.test(String(logId)) ? BigInt(String(logId)) : null
+    if (!parsedId) {
+      const err = new Error('Valid logId is required')
+      err.status = 400
+      throw err
+    }
+
+    const log = await prisma.proctoringLog.findUnique({
+      where: { id: parsedId },
+      include: { attempt: { include: { student: true } } }
+    })
+    if (!log) {
+      const err = new Error('Violation log not found')
+      err.status = 404
+      throw err
+    }
+
+    const role = normalizeRole(user?.role)
+    if (role === ROLES.STUDENT && log.attempt?.studentId !== user?.id) {
+      const err = new Error('Forbidden')
+      err.status = 403
+      throw err
+    }
+
+    const existingMeta = (log.metadata && typeof log.metadata === 'object') ? { ...log.metadata } : {}
+    if (snapshotDataUrl) existingMeta.snapshotDataUrl = snapshotDataUrl
+
+    const updated = await prisma.proctoringLog.update({
+      where: { id: parsedId },
+      data: {
+        evidenceKey: evidenceKey || log.evidenceKey,
+        metadata: existingMeta
+      }
+    })
+
+    const examId = log.attempt?.examId
+    if (examId) {
+      socketEmitter.emitToInvigilators(examId, 'proctoring:violation_updated', {
+        id: String(updated.id),
+        attemptId: updated.attemptId,
+        studentId: log.attempt?.studentId || null,
+        evidenceKey: updated.evidenceKey,
+        snapshotDataUrl: snapshotDataUrl || existingMeta.snapshotDataUrl || null
+      })
+      if (snapshotDataUrl || existingMeta.snapshotDataUrl) {
+        socketEmitter.emitToInvigilators(examId, 'attempt:updated', {
+          examId,
+          attemptId: updated.attemptId,
+          studentId: log.attempt?.studentId || null,
+          latestSnapshotUrl: snapshotDataUrl || existingMeta.snapshotDataUrl,
+          lastActiveAt: new Date().toISOString()
+        })
+      }
+    }
+
+    return {
+      id: String(updated.id),
+      evidenceKey: updated.evidenceKey,
+      snapshotDataUrl: existingMeta.snapshotDataUrl || null
+    }
   }
 
   async flush() {
@@ -82,7 +234,11 @@ class ProctoringService {
 
     try {
       const inserted = await proctoringSql.batchInsertLogs(logsToInsert)
-      batch.forEach((b, idx) => b.resolve(inserted[idx] || { status: 'recorded' }))
+      batch.forEach((b, idx) => {
+        const record = inserted[idx] || { status: 'recorded' }
+        this.emitLiveInsertedEvent(record, b)
+        b.resolve(record)
+      })
     } catch (err) {
       logger.error({ error: err.message }, 'Failed to flush proctoring batch to database')
       batch.forEach(b => b.reject(err))
@@ -141,35 +297,62 @@ class ProctoringService {
     }) : []
 
     const snapMap = new Map()
+    const latestViolationMap = new Map()
     for (const l of latestLogs) {
       if (!snapMap.has(l.attemptId) && l.metadata?.snapshotDataUrl) {
         snapMap.set(l.attemptId, { url: l.metadata.snapshotDataUrl, at: l.createdAt })
+      }
+      if (!latestViolationMap.has(l.attemptId) && !HEARTBEAT_EVENT_TYPES.has(l.eventType)) {
+        latestViolationMap.set(l.attemptId, {
+          eventType: l.eventType,
+          reason: getViolationDescription(l.eventType, l.metadata),
+          at: l.createdAt
+        })
       }
     }
 
     const candidates = Array.from(candidateMap.values()).map(c => {
       const att = attemptMap.get(c.studentId)
       const snap = att ? snapMap.get(att.id) : null
+      const latestV = att ? latestViolationMap.get(att.id) : null
       return {
         ...c,
         attemptId: att?.id || null,
         attemptStatus: att?.status || 'NOT_STARTED',
         violationCount: att?.violationCount || 0,
+        faceStatus: att?.faceStatus || null,
+        faceVerified: Boolean(att?.faceVerified),
+        invigilatorApproved: Boolean(att?.invigilatorApproved),
+        similarityBucket: att?.similarityBucket || null,
+        facePhotoKey: att?.facePhotoKey || null,
+        latestViolationType: latestV?.eventType || null,
+        latestViolationReason: latestV?.reason || null,
         latestSnapshotUrl: snap?.url || null,
-        lastActiveAt: snap?.at || att?.startedAt || null
+        lastActiveAt: latestV?.at || snap?.at || att?.startedAt || null
       }
     })
 
-    const violations = rawViolations.map(v => ({
-      id: String(v.id),
-      attemptId: v.attemptId,
-      studentName: v.attempt?.student?.fullName || 'Student',
-      institutionId: v.attempt?.student?.institutionId || '—',
-      eventType: v.eventType,
-      severity: v.severity,
-      snapshotDataUrl: v.metadata?.snapshotDataUrl || null,
-      createdAt: v.createdAt
-    }))
+    const violations = rawViolations.map(v => {
+      const meta = (v.metadata && typeof v.metadata === 'object') ? { ...v.metadata } : {}
+      const snapUrl = meta.snapshotDataUrl || null
+      if (snapUrl) delete meta.snapshotDataUrl
+      const description = getViolationDescription(v.eventType, meta)
+      return {
+        id: String(v.id),
+        attemptId: v.attemptId,
+        studentId: v.attempt?.studentId || null,
+        studentName: v.attempt?.student?.fullName || 'Student',
+        institutionId: v.attempt?.student?.institutionId || '—',
+        eventType: v.eventType,
+        severity: v.severity,
+        metadata: meta,
+        reason: meta.reason || description,
+        description,
+        evidenceKey: v.evidenceKey || null,
+        snapshotDataUrl: snapUrl,
+        createdAt: v.createdAt
+      }
+    })
 
     return { status: 'success', exam, candidates, violations }
   }

@@ -98,6 +98,28 @@ class AttemptService {
       attempt = await attemptsSql.startAttempt(attempt.id, exam.duration || exam.durationMinutes, exam.endTime)
     }
 
+    try {
+      const studentInfo = await prisma.user.findUnique({
+        where: { id: studentId },
+        select: { fullName: true, email: true, institutionId: true }
+      }).catch(() => null)
+      const payload = {
+        examId,
+        attemptId: attempt.id,
+        studentId,
+        studentName: studentInfo?.fullName || studentInfo?.email || 'Student',
+        institutionId: studentInfo?.institutionId || '—',
+        attemptStatus: attempt.status || 'IN_PROGRESS',
+        violationCount: attempt.violationCount || 0,
+        faceStatus: attempt.faceStatus || null,
+        faceVerified: Boolean(attempt.faceVerified),
+        invigilatorApproved: Boolean(attempt.invigilatorApproved),
+        lastActiveAt: attempt.startedAt || new Date().toISOString()
+      }
+      socketEmitter.emitToInvigilators(examId, 'student:started', payload)
+      socketEmitter.emitToInvigilators(examId, 'attempt:updated', payload)
+    } catch (_) {}
+
     const questions = await examsSql.getQuestionsByExamId(examId, false)
     const answers = await attemptsSql.getAttemptAnswers(attempt.id)
 
@@ -266,12 +288,17 @@ class AttemptService {
     })
 
     try {
-      socketEmitter.emitToInvigilators(gradedAttempt.examId, 'student:submitted', {
+      const submitPayload = {
+        examId: gradedAttempt.examId,
         attemptId,
         studentId,
         status: finalStatus,
-        score: gradedAttempt.score
-      })
+        attemptStatus: finalStatus,
+        score: gradedAttempt.score,
+        lastActiveAt: serverNow.toISOString()
+      }
+      socketEmitter.emitToInvigilators(gradedAttempt.examId, 'student:submitted', submitPayload)
+      socketEmitter.emitToInvigilators(gradedAttempt.examId, 'attempt:updated', submitPayload)
     } catch (_) {}
 
     const examForRelease = attempt.exam || (attempt.examId ? await examsSql.findExamById(attempt.examId) : null)
@@ -310,12 +337,17 @@ class AttemptService {
     const attempt = await attemptsSql.findAttemptById(attemptId)
     if (!attempt) throw httpErr('Attempt not found', 404)
     const updated = await attemptsSql.approveAttemptIdentity(attemptId, invigilatorId)
-    socketEmitter.emitToInvigilators(attempt.examId, 'attempt:identity_updated', {
+    const idPayload = {
+      examId: attempt.examId,
       attemptId,
+      studentId: attempt.studentId,
+      status: 'APPROVED',
       faceStatus: 'APPROVED',
       faceVerified: true,
       invigilatorApproved: true
-    })
+    }
+    socketEmitter.emitToInvigilators(attempt.examId, 'attempt:identity_updated', idPayload)
+    socketEmitter.emitToInvigilators(attempt.examId, 'attempt:updated', idPayload)
     return updated
   }
 
@@ -323,12 +355,17 @@ class AttemptService {
     const attempt = await attemptsSql.findAttemptById(attemptId)
     if (!attempt) throw httpErr('Attempt not found', 404)
     const updated = await attemptsSql.rejectAttemptIdentity(attemptId, invigilatorId)
-    socketEmitter.emitToInvigilators(attempt.examId, 'attempt:identity_updated', {
+    const idPayload = {
+      examId: attempt.examId,
       attemptId,
+      studentId: attempt.studentId,
+      status: 'REJECTED',
       faceStatus: 'REJECTED',
       faceVerified: false,
       invigilatorApproved: false
-    })
+    }
+    socketEmitter.emitToInvigilators(attempt.examId, 'attempt:identity_updated', idPayload)
+    socketEmitter.emitToInvigilators(attempt.examId, 'attempt:updated', idPayload)
     return updated
   }
 

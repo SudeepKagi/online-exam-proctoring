@@ -4,6 +4,9 @@ const assert = require('assert')
 const { describe, it } = require('node:test')
 const {
   formatViolationType,
+  getViolationLabel,
+  getViolationDescription,
+  normalizeViolationType,
   LEGACY_VIOLATION_LABELS
 } = require('../src/shared/violationTypes')
 
@@ -30,5 +33,18 @@ describe('Violation Type Legacy Label Formatting', () => {
     assert.strictEqual(formatViolationType(null), '')
     assert.strictEqual(formatViolationType(undefined), '')
     assert.strictEqual(formatViolationType(''), '')
+  })
+
+  it('resolves human labels, aliases, and custom violation descriptions', () => {
+    assert.strictEqual(normalizeViolationType('DEVTOOLS_OPEN'), 'DEVTOOLS_OPENED')
+    assert.strictEqual(normalizeViolationType('COPY_ATTEMPT'), 'CLIPBOARD_COPY')
+    assert.strictEqual(getViolationLabel('CLIPBOARD_COPY'), 'Clipboard Copy Attempt')
+    assert.strictEqual(getViolationLabel('CAMERA_DISCONNECTED'), 'Camera Stream Disconnected')
+    const desc = getViolationDescription('DEVTOOLS_OPENED', {
+      reason: 'Developer tools shortcut blocked',
+      shortcut: 'F12'
+    })
+    assert.ok(desc.includes('Developer tools shortcut blocked'))
+    assert.ok(desc.includes('F12'))
   })
 })
