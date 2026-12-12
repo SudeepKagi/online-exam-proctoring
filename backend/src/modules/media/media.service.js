@@ -90,6 +90,7 @@ class MediaService {
             examId: attempt.examId,
             attemptId: attempt.id,
             studentId: attempt.studentId || studentId,
+            attemptStatus: attempt.status || 'NOT_STARTED',
             status: result.status,
             faceStatus: result.status,
             faceVerified: Boolean(result.verified),
